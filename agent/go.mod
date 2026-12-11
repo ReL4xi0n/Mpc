@@ -3,6 +3,7 @@ module mpc
 go 1.27.5
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/stretchr/testify v1.12.1
 )
