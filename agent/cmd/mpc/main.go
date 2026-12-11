@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,9 @@ const (
 	instanceName = `Local\Mpc`
 	regMinDelay  = time.Second
 	regMaxDelay  = 60 * time.Second
+
+	noticeReregistered = "Kayıt yenilendi. AI uygulamanızdaki adresi ve anahtarı güncelleyin."
+	noticeKeyNotSaved  = "Yeni anahtar kaydedilemedi: "
 )
 
 func main() {
@@ -74,14 +78,16 @@ type app struct {
 	rotateMu     sync.Mutex // one key rotation at a time
 	shutdownOnce sync.Once
 
-	mu       sync.Mutex // guards the fields below
-	cfg      config.Config
-	relayURL string
-	tun      *tunnel.Client
-	tunDone  chan struct{}
-	uiURL    string
-	stopUI   func()
-	exitCode int
+	mu         sync.Mutex // guards the fields below
+	cfg        config.Config
+	relayURL   string
+	configLost bool   // config.json was unreadable and moved aside at startup
+	notice     string // shown on the control page
+	tun        *tunnel.Client
+	tunDone    chan struct{}
+	uiURL      string
+	stopUI     func()
+	exitCode   int
 }
 
 func newApp() (*app, error) {
@@ -169,6 +175,7 @@ func (a *app) uiState() localui.State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st.Accepted = a.cfg.Accepted
+	st.Notice = a.notice
 	base := strings.TrimRight(a.relayURL, "/")
 	if a.cfg.DeviceID != "" {
 		st.HeaderBaseURL = base + "/d/" + a.cfg.DeviceID
@@ -185,13 +192,27 @@ func (a *app) uiState() localui.State {
 // load config → local UI → consent → registration → tunnel.
 func (a *app) start() {
 	cfg, _, err := config.Load(a.dir)
+	lost := false
 	if err != nil {
-		a.fail("Ayarlar okunamadı: " + err.Error())
+		// Typically DPAPI can no longer decrypt (password reset, profile restore): rather than
+		// failing on every launch, keep the old file for reference and start over.
+		bad, merr := config.MoveAside(a.dir, time.Now())
+		if merr != nil {
+			a.fail("Ayarlar okunamadı: " + err.Error())
+			return
+		}
+		showNotice("Ayarlar okunamadı; yeni bir kayıt oluşturulacak. Eski dosya: " + bad)
+		cfg, lost = config.Config{}, true
+	}
+	relayURL := config.ResolveRelayURL(cfg)
+	if err := config.CheckRelayURL(relayURL); err != nil {
+		a.fail(err.Error())
 		return
 	}
 	a.mu.Lock()
 	a.cfg = cfg
-	a.relayURL = config.ResolveRelayURL(cfg)
+	a.relayURL = relayURL
+	a.configLost = lost
 	a.mu.Unlock()
 	if cfg.Accepted {
 		a.acceptOnce.Do(func() { close(a.accepted) })
@@ -235,48 +256,107 @@ func (a *app) start() {
 		}
 	}
 
-	if !a.ensureRegistered() {
+	if !a.ensureRegistered(false) {
 		return // quitting
 	}
 
-	a.mu.Lock()
-	relayURL, id, secret := a.relayURL, a.cfg.DeviceID, a.cfg.DeviceSecret
-	a.mu.Unlock()
-	base := strings.TrimRight(relayURL, "/")
-	h := apihandler.New(a.reg, func() string { return base + "/d/" + id })
-	tun := tunnel.NewClient(relayURL, id, secret, h)
-	tun.OnStatus(func(tunnel.Status) { a.notify() })
 	done := make(chan struct{})
 	a.mu.Lock()
-	a.tun, a.tunDone = tun, done
+	a.tunDone = done
 	a.mu.Unlock()
-	a.notify()
 	go func() {
 		defer close(done)
-		_ = tun.Run(a.ctx) // ErrReplaced leaves the status at "replaced"
-		a.notify()
+		a.runTunnel()
 	}()
 }
 
-// ensureRegistered registers the device if needed, retrying with backoff until it succeeds.
-// It returns false only when the app is quitting.
-func (a *app) ensureRegistered() bool {
-	a.mu.Lock()
-	registered, relayURL := a.cfg.DeviceID != "", a.relayURL
-	a.mu.Unlock()
-	if registered {
+// runTunnel keeps the tunnel running until quit (or replacement). When the relay rejects the
+// device credentials it registers the device again and reconnects with the new credentials.
+func (a *app) runTunnel() {
+	var wait time.Duration // before an automatic re-registration; grows if 401s repeat
+	for {
+		a.mu.Lock()
+		relayURL, id, secret := a.relayURL, a.cfg.DeviceID, a.cfg.DeviceSecret
+		a.mu.Unlock()
+		base := strings.TrimRight(relayURL, "/")
+		h := apihandler.New(a.reg, func() string { return base + "/d/" + id })
+		tun := tunnel.NewClient(relayURL, id, secret, h)
+		var connected atomic.Bool
+		tun.OnStatus(func(s tunnel.Status) {
+			if s == tunnel.StatusConnected {
+				connected.Store(true)
+			}
+			a.notify()
+		})
+		a.mu.Lock()
+		a.tun = tun
+		a.mu.Unlock()
+		a.notify()
+		err := tun.Run(a.ctx) // ErrReplaced leaves the status at "replaced"
+		a.notify()
+		if !errors.Is(err, tunnel.ErrUnauthorized) || a.ctx.Err() != nil {
+			return
+		}
+		// The relay no longer knows this device (relay changed or its state was wiped).
+		if connected.Load() {
+			wait = 0
+		}
+		if !a.sleep(wait) {
+			return
+		}
+		wait = min(max(2*wait, regMinDelay), regMaxDelay)
+		if !a.ensureRegistered(true) {
+			return
+		}
+	}
+}
+
+// sleep waits d (or not at all if d <= 0); false means the app is quitting.
+func (a *app) sleep(d time.Duration) bool {
+	if d <= 0 {
+		return a.ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-a.ctx.Done():
+		return false
+	case <-t.C:
 		return true
 	}
+}
+
+// needsReregister reports whether a registered device must register again because the
+// relay in use is not the one it was registered on (or that is unknown).
+func needsReregister(cfg config.Config, relay string) bool {
+	return cfg.DeviceID != "" && strings.TrimRight(cfg.RegisteredRelay, "/") != strings.TrimRight(relay, "/")
+}
+
+// ensureRegistered registers the device if it has no registration on the current relay (or
+// always when force is set), retrying with backoff until it succeeds. A registration that
+// replaces an earlier one sets a notice asking the user to update their AI apps.
+// It returns false only when the app is quitting.
+func (a *app) ensureRegistered(force bool) bool {
+	a.mu.Lock()
+	cfg, relayURL, lost := a.cfg, a.relayURL, a.configLost
+	a.mu.Unlock()
+	if !force && cfg.DeviceID != "" && !needsReregister(cfg, relayURL) {
+		return true
+	}
+	renewed := cfg.DeviceID != "" || lost
 	delay := regMinDelay
 	for {
 		id, secret, key, err := relayclient.Register(a.ctx, relayURL)
 		if err == nil {
 			a.mu.Lock()
 			c := a.cfg
-			c.DeviceID, c.DeviceSecret, c.APIKey = id, secret, key
+			c.DeviceID, c.DeviceSecret, c.APIKey, c.RegisteredRelay = id, secret, key, relayURL
 			err = config.Save(a.dir, c)
 			if err == nil {
 				a.cfg = c
+				if renewed {
+					a.notice = noticeReregistered
+				}
 			}
 			a.mu.Unlock()
 			if err != nil {
@@ -331,8 +411,17 @@ func (a *app) rotateKey() error {
 	}
 	// The old key no longer works, so the new one is kept in memory even if saving fails.
 	a.mu.Lock()
+	if a.cfg.DeviceID != id { // re-registered meanwhile: this key belongs to the old device
+		a.mu.Unlock()
+		return errors.New("cihaz kaydı yenilendi; anahtarı tekrar yenileyin")
+	}
 	a.cfg.APIKey = key
 	err = config.Save(a.dir, a.cfg)
+	if err != nil {
+		a.notice = noticeKeyNotSaved + err.Error()
+	} else if strings.HasPrefix(a.notice, noticeKeyNotSaved) {
+		a.notice = ""
+	}
 	a.mu.Unlock()
 	a.notify()
 	if err != nil {
@@ -398,7 +487,20 @@ func showError(msg string) {
 		fmt.Fprintln(os.Stderr, "mpc:", msg)
 		return
 	}
+	messageBox(msg, windows.MB_ICONERROR)
+}
+
+// showNotice shows a non-fatal warning without blocking the caller; headless: stderr.
+func showNotice(msg string) {
+	if headless() {
+		fmt.Fprintln(os.Stderr, "mpc:", msg)
+		return
+	}
+	go messageBox(msg, windows.MB_ICONWARNING)
+}
+
+func messageBox(msg string, icon uint32) {
 	text, _ := windows.UTF16PtrFromString(msg)
 	caption, _ := windows.UTF16PtrFromString("Mpc")
-	_, _ = windows.MessageBox(0, text, caption, windows.MB_OK|windows.MB_ICONERROR)
+	_, _ = windows.MessageBox(0, text, caption, windows.MB_OK|icon)
 }

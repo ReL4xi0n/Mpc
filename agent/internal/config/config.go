@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 const defaultRelayURL = "http://127.0.0.1:8787"
@@ -20,6 +23,10 @@ type Config struct {
 	DeviceSecret string
 	APIKey       string
 	Accepted     bool
+
+	// RegisteredRelay is the relay URL the device was registered on. RelayURL is only the
+	// user's override in the URL precedence; this records where DeviceID actually exists.
+	RegisteredRelay string
 }
 
 type fileConfig struct {
@@ -28,6 +35,7 @@ type fileConfig struct {
 	DeviceSecretEnc string `json:"device_secret_enc"`
 	APIKeyEnc       string `json:"api_key_enc"`
 	Accepted        bool   `json:"accepted"`
+	RegisteredRelay string `json:"registered_relay,omitempty"`
 }
 
 // Dir returns %APPDATA%\Mpc.
@@ -92,6 +100,8 @@ func Load(dir string) (Config, bool, error) {
 		DeviceSecret: secret,
 		APIKey:       key,
 		Accepted:     fc.Accepted,
+
+		RegisteredRelay: fc.RegisteredRelay,
 	}, true, nil
 }
 
@@ -111,6 +121,7 @@ func Save(dir string, c Config) error {
 		DeviceSecretEnc: secretEnc,
 		APIKeyEnc:       keyEnc,
 		Accepted:        c.Accepted,
+		RegisteredRelay: c.RegisteredRelay,
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -155,4 +166,36 @@ func ResolveRelayURL(c Config) string {
 		return c.RelayURL
 	}
 	return defaultRelayURL
+}
+
+// MoveAside renames dir\config.json to config.json.bad-<YYYYMMDD-HHMMSS> (local time of now)
+// so that an unreadable config can be replaced by a fresh one. It returns the new path.
+func MoveAside(dir string, now time.Time) (string, error) {
+	bad := filepath.Join(dir, "config.json.bad-"+now.Format("20060102-150405"))
+	if err := os.Rename(filepath.Join(dir, "config.json"), bad); err != nil {
+		return "", err
+	}
+	return bad, nil
+}
+
+// CheckRelayURL accepts https/wss relay URLs, and http/ws only for a loopback host
+// (127.0.0.1, ::1, localhost): the device secret must never travel in clear text.
+// Its errors are Turkish because they are shown to the user.
+func CheckRelayURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("Relay adresi geçersiz: %q", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return nil
+	case "http", "ws":
+		switch strings.ToLower(u.Hostname()) {
+		case "127.0.0.1", "::1", "localhost":
+			return nil
+		}
+		return fmt.Errorf("Relay adresi https olmalı: %s", raw)
+	default:
+		return fmt.Errorf("Relay adresi geçersiz: %q", raw)
+	}
 }

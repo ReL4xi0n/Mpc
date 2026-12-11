@@ -8,7 +8,7 @@ import (
 
 // Menu wires the tray to the app. Every func must be safe to call from any goroutine.
 type Menu struct {
-	Status func() string // connecting|connected|offline|replaced|paused
+	Status func() string // connecting|connected|offline|replaced|unauthorized|paused
 	MCPURL func() string // "" until the device is registered
 	APIKey func() string // "" until the device is registered
 	Paused func() bool

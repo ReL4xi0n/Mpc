@@ -23,11 +23,13 @@ var pageSrc string
 
 var pageTmpl = template.Must(template.New("page").Parse(pageSrc))
 
-// State is what the page renders. Status: connecting|connected|offline|replaced|paused.
+// State is what the page renders. Status: connecting|connected|offline|replaced|unauthorized|paused.
+// Notice is a Turkish message for the user ("" when there is none).
 type State struct {
 	Status                                    string
 	Paused, Accepted                          bool
 	MCPURL, HeaderBaseURL, OpenAPIURL, APIKey string
+	Notice                                    string
 }
 
 // Actions are wired by main; localui knows nothing about tunnel/registry/config.

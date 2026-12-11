@@ -46,6 +46,7 @@ func TestStatusLabelAndColor(t *testing.T) {
 		{"paused", "Duraklatıldı", Amber},
 		{"offline", "Çevrimdışı", Grey},
 		{"replaced", "Başka yerde açıldı", Grey},
+		{"unauthorized", "Bağlanıyor…", Amber},
 		{"", "Bağlanıyor…", Amber},
 	}
 	for _, c := range cases {
