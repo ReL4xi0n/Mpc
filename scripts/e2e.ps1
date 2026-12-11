@@ -52,14 +52,21 @@ function Invoke-Http([string]$Method, [string]$Url, [hashtable]$Headers = @{}, [
 }
 
 # Runs the MCP inspector CLI and returns stdout as one string; fails the check on non-zero exit.
-function Invoke-Inspector([string[]]$ToolArgs) {
-    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try {
-        $out = & npx.cmd -y '@modelcontextprotocol/inspector' --cli $script:mcpUrl --transport http @ToolArgs 2>$null
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prev }
-    $text = ($out | Out-String)
-    if ($code -ne 0) { Fail "inspector exit $code for [$($ToolArgs -join ' ')]: $text" }
+function Invoke-Inspector([string[]]$ToolArgs, [int]$TimeoutSec = 120) {
+    $outF = Join-Path $tmp ('insp-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.out')
+    $errF = $outF + '.err'
+    $quoted = @('-y', '@modelcontextprotocol/inspector', '--cli', $script:mcpUrl, '--transport', 'http')
+    $quoted += $ToolArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
+    $p = Start-Process -FilePath 'npx.cmd' -ArgumentList $quoted -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $null = $p.Handle   # cache the handle so ExitCode is readable after exit
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        Stop-Tree $p
+        Fail "inspector timed out after $TimeoutSec s for [$($ToolArgs -join ' ')]"
+    }
+    $p.WaitForExit()
+    $text = [System.IO.File]::ReadAllText($outF, [System.Text.Encoding]::UTF8)
+    if ($p.ExitCode -ne 0) { Fail "inspector exit $($p.ExitCode) for [$($ToolArgs -join ' ')]: $text $([System.IO.File]::ReadAllText($errF))" }
     return $text
 }
 
@@ -72,6 +79,9 @@ try {
     if (-not (Test-Path $exe)) { Fail "mpc.exe not built: $exe (run scripts/build.ps1)" }
 
     # 1. relay (wrangler dev)
+    $busy = $false
+    try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8787); $busy = $true; $c.Close() } catch { }
+    if ($busy) { Fail 'port 8787 is already in use (stale wrangler/workerd?); stop it and re-run' }
     Write-Output 'Starting relay (wrangler dev)...'
     $script:wrangler = Start-Process -FilePath 'npx.cmd' `
         -ArgumentList @('wrangler', 'dev', '--port', '8787', '--ip', '127.0.0.1', '--persist-to', "`"$persist`"") `
@@ -85,6 +95,7 @@ try {
             $ready = $true; break
         } catch { $script:lastProbe = "$_"; Start-Sleep -Seconds 1 }
     }
+    if ($script:wrangler.HasExited) { Fail 'our wrangler process exited (port conflict or startup error)' }
     if (-not $ready) { Fail ("relay did not come up within 90 s (probe error: $script:lastProbe)") }
     Write-Output 'PASS relay up'
 
@@ -140,8 +151,17 @@ try {
     Write-Output 'PASS MCP write_file + read_file (Turkish path)'
 
     $t = Invoke-Inspector @('--method', 'tools/call', '--tool-name', 'run_command', '--tool-arg', 'command=Write-Output ok')
-    if ((Get-ToolText $t) -notmatch '(?m)\bok\b') { Fail "run_command did not return ok: $t" }
+    $rc = Get-ToolText $t
+    try { $rc = ($rc | ConvertFrom-Json).stdout } catch { }
+    if (-not (@($rc -split '\r?\n') -contains 'ok')) { Fail "run_command stdout has no line exactly 'ok': $t" }
     Write-Output 'PASS MCP run_command'
+
+    # 4b. OpenAPI via the /k/ URL
+    $r = Invoke-Http 'GET' $state.OpenAPIURL
+    if ($r.Status -ne 200) { Fail "OpenAPI GET expected 200, got $($r.Status)" }
+    $paths = @(($r.Body | ConvertFrom-Json).paths.PSObject.Properties).Count
+    if ($paths -ne 13) { Fail "OpenAPI has $paths paths, expected 13" }
+    Write-Output 'PASS OpenAPI (/k/ form) 200, 13 paths'
 
     # 5. REST
     $rest = "$relayUrl/d/$deviceId/api/tools/system_info"
@@ -180,7 +200,7 @@ catch {
 finally {
     if ($null -ne $script:failed -and (Test-Path $wranglerLog)) {
         Write-Output '--- wrangler log (tail) ---'
-        Get-Content $wranglerLog -Tail 25 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_ }
+        Get-Content $wranglerLog -Tail 25 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ($_ -replace '/k/[^/\s]+', '/k/<redacted>') }
     }
     Stop-Tree $script:mpc
     Stop-Tree $script:wrangler

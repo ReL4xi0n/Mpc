@@ -55,7 +55,9 @@ Adresi kimseyle paylaşmayın; key'i içerir.
 
 **REST / OpenAPI (GPT Actions ve adres + key ile API çağırabilen AI'lar):**
 
-- OpenAPI şeması: `https://<relay>/d/<device_id>/openapi.json`
+- OpenAPI şeması (uygulamanın gösterdiği gizli adres biçimi): `https://<relay>/k/<api_key>/openapi.json`.
+  Alternatif olarak GPT Actions'ta Bearer kimlik doğrulaması kullanılacaksa `https://<relay>/d/<device_id>/openapi.json` ve
+  `Authorization: Bearer <api_key>` biçimi de kullanılabilir.
 - Araç çağrısı: `POST https://<relay>/d/<device_id>/api/tools/<araç_adı>` ve
   `Authorization: Bearer <api_key>` header'ı, gövde JSON argümanlardır.
 - Duraklatılmışsa `423`, PC çevrimdışıysa `503 device_offline` döner.
@@ -107,8 +109,8 @@ hesap/panel, macOS/Linux.
 ## Testler
 
 ```powershell
-cd agent; go test ./...                     # uygulama birim testleri
-cd relay; npx vitest run                    # relay testleri
+cd agent; go test ./...; cd ..              # uygulama birim testleri
+cd relay; npx vitest run; cd ..             # relay testleri
 powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1   # uçtan uca (başarıda "E2E OK")
 ```
 
