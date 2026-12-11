@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var errDestExists = errors.New("destination exists")
@@ -82,21 +83,15 @@ func CreateDir(path string) error {
 	return os.MkdirAll(p, 0o755)
 }
 
-func prepDest(src, dst string, overwrite bool) error {
-	if strings.EqualFold(src, dst) {
-		return errors.New("source and destination are the same")
+// protected reports whether p is a drive root or the user's home folder.
+func protected(p string) error {
+	if filepath.Dir(p) == p {
+		return errGuard
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		if !overwrite {
-			return errDestExists
-		}
-		if err := os.RemoveAll(dst); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
-		return err
+	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(filepath.Clean(home), p) {
+		return errGuard
 	}
-	return os.MkdirAll(filepath.Dir(dst), 0o755)
+	return nil
 }
 
 func inside(parent, child string) bool {
@@ -104,29 +99,82 @@ func inside(parent, child string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// Move renames src to dst, falling back to copy+delete across volumes.
+// checkTransfer validates a move/copy before any filesystem access.
+func checkTransfer(s, d string, isMove bool) error {
+	if strings.EqualFold(s, d) {
+		return errors.New("source and destination are the same")
+	}
+	if err := protected(d); err != nil {
+		return err
+	}
+	if isMove {
+		if err := protected(s); err != nil {
+			return err
+		}
+	}
+	if inside(s, d) {
+		return errors.New("cannot move or copy a directory into itself")
+	}
+	if inside(d, s) {
+		return errors.New("destination is an ancestor of the source")
+	}
+	return nil
+}
+
+// withReplace runs op to create d. An existing d is renamed aside first and
+// restored if op fails, so a failed overwrite never loses the old destination.
+func withReplace(d string, overwrite bool, op func() error) error {
+	backup := ""
+	if _, err := os.Lstat(d); err == nil {
+		if !overwrite {
+			return errDestExists
+		}
+		backup = fmt.Sprintf("%s.mpc-old-%d", d, time.Now().UnixNano())
+		if err := os.Rename(d, backup); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	err := os.MkdirAll(filepath.Dir(d), 0o755)
+	if err == nil {
+		err = op()
+	}
+	if err != nil {
+		_ = os.RemoveAll(d)
+		if backup != "" {
+			_ = os.Rename(backup, d)
+		}
+		return err
+	}
+	if backup != "" {
+		_ = os.RemoveAll(backup)
+	}
+	return nil
+}
+
+// Move renames src to dst, falling back to copy+delete only across volumes.
 func Move(src, dst string, overwrite bool) error {
 	s, d, err := expandTwo(src, dst)
 	if err != nil {
 		return err
 	}
+	if err := checkTransfer(s, d, true); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(s); err != nil {
 		return err
 	}
-	if inside(s, d) {
-		return errors.New("cannot move a directory into itself")
-	}
-	if err := prepDest(s, d, overwrite); err != nil {
-		return err
-	}
-	if err := os.Rename(s, d); err == nil {
-		return nil
-	}
-	if err := copyTree(s, d); err != nil {
-		_ = os.RemoveAll(d)
-		return err
-	}
-	return os.RemoveAll(s)
+	return withReplace(d, overwrite, func() error {
+		err := os.Rename(s, d)
+		if err == nil || !isCrossDevice(err) {
+			return err
+		}
+		if err := copyTree(s, d); err != nil {
+			return err
+		}
+		return os.RemoveAll(s)
+	})
 }
 
 // Copy copies a file or, recursively, a directory.
@@ -135,16 +183,13 @@ func Copy(src, dst string, overwrite bool) error {
 	if err != nil {
 		return err
 	}
+	if err := checkTransfer(s, d, false); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(s); err != nil {
 		return err
 	}
-	if inside(s, d) {
-		return errors.New("cannot copy a directory into itself")
-	}
-	if err := prepDest(s, d, overwrite); err != nil {
-		return err
-	}
-	return copyTree(s, d)
+	return withReplace(d, overwrite, func() error { return copyTree(s, d) })
 }
 
 func expandTwo(a, b string) (string, string, error) {
@@ -214,11 +259,8 @@ func Delete(path string, recursive bool) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Dir(p) == p {
-		return errGuard
-	}
-	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(filepath.Clean(home), p) {
-		return errGuard
+	if err := protected(p); err != nil {
+		return err
 	}
 	fi, err := os.Lstat(p)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -97,13 +98,11 @@ func TestCreateDir(t *testing.T) {
 }
 
 func TestDeleteGuards(t *testing.T) {
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
-	const msg = "refusing to delete a drive root or the home folder"
-	require.EqualError(t, Delete(filepath.VolumeName(home)+"\\", true), msg)
-	require.EqualError(t, Delete(home, true), msg)
-	require.EqualError(t, Delete(home, false), msg)
-
+	home := fakeHome(t)
+	require.EqualError(t, Delete(`Q:\`, true), guardMsg)
+	require.EqualError(t, Delete(home, true), guardMsg)
+	require.EqualError(t, Delete(home, false), guardMsg)
+	var err error
 	d := t.TempDir()
 	sub := filepath.Join(d, "full")
 	require.NoError(t, os.MkdirAll(sub, 0o755))
@@ -112,4 +111,85 @@ func TestDeleteGuards(t *testing.T) {
 	require.NoError(t, Delete(sub, true))
 	_, err = os.Stat(sub)
 	require.True(t, os.IsNotExist(err))
+}
+
+// fakeHome points USERPROFILE/HOME at a temp dir so guard tests can never
+// touch the real home folder.
+func fakeHome(t *testing.T) string {
+	h := t.TempDir()
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("HOME", h)
+	got, err := os.UserHomeDir()
+	require.NoError(t, err)
+	require.Equal(t, h, got)
+	return h
+}
+
+const guardMsg = "refusing to delete a drive root or the home folder"
+
+func TestTransferGuards(t *testing.T) {
+	home := fakeHome(t)
+	d := t.TempDir()
+	f := filepath.Join(d, "f.txt")
+	require.NoError(t, os.WriteFile(f, []byte("x"), 0o644))
+	for _, dst := range []string{home, `Q:\`} {
+		require.EqualError(t, Move(f, dst, true), guardMsg)
+		require.EqualError(t, Copy(f, dst, true), guardMsg)
+	}
+	// moving the home folder itself or a drive root away is refused
+	require.EqualError(t, Move(home, filepath.Join(d, "h2"), true), guardMsg)
+	require.EqualError(t, Move(`Q:\`, filepath.Join(d, "q"), false), guardMsg)
+	_, err := os.Stat(home)
+	require.NoError(t, err)
+	_, err = os.Stat(f)
+	require.NoError(t, err)
+}
+
+func TestMoveDstAncestorOfSrc(t *testing.T) {
+	d := t.TempDir()
+	sub := filepath.Join(d, "a")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	f := filepath.Join(sub, "f.txt")
+	require.NoError(t, os.WriteFile(f, []byte("x"), 0o644))
+	require.Error(t, Move(f, sub, true))
+	require.Error(t, Copy(f, sub, true))
+	require.Error(t, Move(sub, filepath.Join(sub, "in"), true))
+	b, err := os.ReadFile(f)
+	require.NoError(t, err)
+	require.Equal(t, "x", string(b))
+}
+
+func TestWithReplaceRestoresOnFailure(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, os.MkdirAll(d, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "old.txt"), []byte("old"), 0o644))
+	err := withReplace(d, true, func() error {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "partial"), nil, 0o644))
+		return os.ErrPermission
+	})
+	require.ErrorIs(t, err, os.ErrPermission)
+	b, err := os.ReadFile(filepath.Join(d, "old.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "old", string(b))
+	_, err = os.Stat(filepath.Join(d, "partial"))
+	require.True(t, os.IsNotExist(err))
+	des, _ := os.ReadDir(filepath.Dir(d))
+	require.Len(t, des, 1) // no backup left behind
+}
+
+func TestCopyOverwriteFailureKeepsOldDest(t *testing.T) {
+	d := t.TempDir()
+	dst := filepath.Join(d, "dst.txt")
+	require.NoError(t, os.WriteFile(dst, []byte("old"), 0o644))
+	// source is a dir whose child is a dangling-unreadable entry: use a missing source
+	require.Error(t, Copy(filepath.Join(d, "missing"), dst, true))
+	b, _ := os.ReadFile(dst)
+	require.Equal(t, "old", string(b))
+}
+
+func TestMoveRenameFailureNotCrossDevice(t *testing.T) {
+	require.False(t, isCrossDevice(os.ErrPermission))
+	require.False(t, isCrossDevice(&os.LinkError{Op: "rename", Err: syscall.Errno(5)}))
+	require.True(t, isCrossDevice(&os.LinkError{Op: "rename", Err: crossDevErrno}))
 }
