@@ -151,31 +151,57 @@ func readBinary(r io.Reader) (ReadResult, error) {
 	return ReadResult{Content: base64.StdEncoding.EncodeToString(data), Encoding: "base64", Truncated: trunc}, nil
 }
 
-// nextLine returns one line including its '\n', keeping at most keep bytes
-// of it. ok is false once the input is exhausted.
-func nextLine(br *bufio.Reader, keep int) (line []byte, ok bool, err error) {
+// nextLine reads one line including its '\n', keeping at most keep bytes of
+// it, while validating the whole line as UTF-8 in streaming fashion. ok is
+// false once the input is exhausted.
+func nextLine(br *bufio.Reader, keep int) (line []byte, ok, invalid bool, err error) {
+	var carry []byte // incomplete rune at the end of the previous chunk
 	for {
 		chunk, e := br.ReadSlice('\n')
 		if len(chunk) > 0 {
 			ok = true
 			if room := keep - len(line); room > 0 {
-				if len(chunk) > room {
-					chunk = chunk[:room]
+				c := chunk
+				if len(c) > room {
+					c = c[:room]
 				}
-				line = append(line, chunk...)
+				line = append(line, c...)
+			}
+			if !invalid {
+				data := chunk
+				if len(carry) > 0 {
+					data = append(carry, chunk...)
+					carry = nil
+				}
+				for i := 1; i < utf8.UTFMax && i <= len(data); i++ {
+					if utf8.RuneStart(data[len(data)-i]) {
+						if !utf8.FullRune(data[len(data)-i:]) {
+							carry = append([]byte(nil), data[len(data)-i:]...)
+							data = data[:len(data)-i]
+						}
+						break
+					}
+				}
+				if !utf8.Valid(data) {
+					invalid = true
+				}
 			}
 		}
 		if e == bufio.ErrBufferFull {
 			continue
 		}
+		if len(carry) > 0 {
+			invalid = true
+		}
 		if e == io.EOF {
 			e = nil
 		}
-		return line, ok, e
+		return line, ok, invalid, e
 	}
 }
 
-// readText streams lines; binary is true if invalid UTF-8 shows up later in the file.
+// readText streams lines; binary is true if invalid UTF-8 shows up anywhere
+// in the file (the encoding decision never depends on offset/limit).
 func readText(br *bufio.Reader, offset, limit int) (res ReadResult, binary bool, err error) {
 	if offset < 1 {
 		offset = 1
@@ -185,27 +211,32 @@ func readText(br *bufio.Reader, offset, limit int) (res ReadResult, binary bool,
 	taken := 0
 	done := false
 	for {
-		line, ok, e := nextLine(br, MaxTextRead+utf8.UTFMax)
+		keep := 0
+		if !done && res.TotalLines+1 >= offset {
+			keep = MaxTextRead - len(out) + 1
+		}
+		line, ok, invalid, e := nextLine(br, keep)
 		if e != nil {
 			return res, false, e
 		}
 		if !ok {
 			break
 		}
+		if invalid {
+			return res, true, nil
+		}
 		res.TotalLines++
-		if done || res.TotalLines < offset {
+		if keep == 0 {
 			continue
 		}
-		if room := MaxTextRead - len(out); len(line) > room {
-			line = line[:room]
-			for len(line) > 0 && !utf8.Valid(line) {
-				line = line[:len(line)-1]
+		if room := keep - 1; len(line) > room {
+			n := room
+			for n > 0 && !utf8.RuneStart(line[n]) {
+				n--
 			}
+			line = line[:n]
 			res.Truncated = true
 			done = true
-		}
-		if !utf8.Valid(line) {
-			return res, true, nil
 		}
 		out = append(out, line...)
 		taken++

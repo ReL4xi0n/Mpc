@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -96,4 +97,28 @@ func TestFileInfo(t *testing.T) {
 func TestFileInfoMissing(t *testing.T) {
 	_, err := FileInfo(filepath.Join(t.TempDir(), "nope"))
 	require.True(t, errors.Is(err, fs.ErrNotExist))
+}
+
+func TestReadFileLongLineInvalidByteIsBase64Fast(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "long.txt")
+	data := []byte(strings.Repeat("a", 3<<20))
+	data[1<<20] = 0xe9 // stray Latin-1 byte
+	require.NoError(t, os.WriteFile(p, data, 0o644))
+	start := time.Now()
+	r, err := ReadFile(p, 0, 0)
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 3*time.Second)
+	require.Equal(t, "base64", r.Encoding)
+	require.False(t, r.Truncated)
+}
+
+func TestReadFileEncodingIndependentOfRange(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mixed.txt")
+	data := []byte("l1\nl2\nl3\nl4\nbad \xff\nl6\n")
+	require.NoError(t, os.WriteFile(p, data, 0o644))
+	for _, rg := range [][2]int{{0, 0}, {1, 2}, {6, 1}} {
+		r, err := ReadFile(p, rg[0], rg[1])
+		require.NoError(t, err)
+		require.Equal(t, "base64", r.Encoding, "range %v", rg)
+	}
 }
