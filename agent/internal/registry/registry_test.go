@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"mpc/internal/activity"
@@ -124,4 +126,87 @@ func TestSetPausedRoundTrip(t *testing.T) {
 	require.False(t, r.Paused())
 	r.SetPaused(true)
 	require.True(t, r.Paused())
+}
+
+func TestRequiredArgsEnforced(t *testing.T) {
+	r, l, dir := newReg(t)
+	p := filepath.Join(dir, "keep.txt")
+	require.NoError(t, os.WriteFile(p, []byte("keep"), 0o644))
+	args, _ := json.Marshal(map[string]string{"path": p})
+	_, err := r.Call(context.Background(), "write_file", args)
+	require.EqualError(t, err, `invalid arguments: missing required "content"`)
+	b, _ := os.ReadFile(p)
+	require.Equal(t, "keep", string(b))
+	require.False(t, l.Recent(1)[0].OK)
+
+	args, _ = json.Marshal(map[string]string{"root": dir})
+	_, err = r.Call(context.Background(), "search_content", args)
+	require.EqualError(t, err, `invalid arguments: missing required "query"`)
+
+	_, err = r.Call(context.Background(), "run_command", json.RawMessage(`{}`))
+	require.EqualError(t, err, `invalid arguments: missing required "command"`)
+
+	args, _ = json.Marshal(map[string]string{"path": p, "bogus": "x"})
+	_, err = r.Call(context.Background(), "file_info", args)
+	require.EqualError(t, err, `invalid arguments: unknown argument "bogus"`)
+
+	// explicit empty string passes the generic check
+	args, _ = json.Marshal(map[string]string{"path": filepath.Join(dir, "empty.txt"), "content": ""})
+	_, err = r.Call(context.Background(), "write_file", args)
+	require.NoError(t, err)
+
+	_, err = r.Call(context.Background(), "list_dir", json.RawMessage(`[1]`))
+	require.ErrorContains(t, err, "invalid arguments")
+}
+
+func TestCallRecoversPanic(t *testing.T) {
+	r, l, _ := newReg(t)
+	r.Add(ToolSpec{Name: "boom", InputSchema: json.RawMessage(`{"type":"object"}`),
+		Handler: func(context.Context, json.RawMessage) (any, error) { panic("kaboom") }})
+	_, err := r.Call(context.Background(), "boom", nil)
+	require.EqualError(t, err, "internal error: kaboom")
+	e := l.Recent(1)[0]
+	require.False(t, e.OK)
+	require.Contains(t, e.Error, "kaboom")
+}
+
+// Schema and handler decode struct must agree on argument names and JSON types.
+func TestSchemaMatchesHandlerStructs(t *testing.T) {
+	for _, s := range Builtin() {
+		var sc struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		require.NoError(t, json.Unmarshal(s.InputSchema, &sc), s.Name)
+		fields := map[string]string{}
+		if probe, err := s.Handler(context.Background(), nil); err == nil {
+			if typ, ok := probe.(reflect.Type); ok {
+				for i := 0; i < typ.NumField(); i++ {
+					f := typ.Field(i)
+					name := strings.Split(f.Tag.Get("json"), ",")[0]
+					require.NotEmpty(t, name, "%s.%s needs a json tag", s.Name, f.Name)
+					switch f.Type.Kind() {
+					case reflect.String:
+						fields[name] = "string"
+					case reflect.Int, reflect.Int64:
+						fields[name] = "integer"
+					case reflect.Bool:
+						fields[name] = "boolean"
+					default:
+						t.Fatalf("%s.%s: unsupported kind", s.Name, f.Name)
+					}
+				}
+			}
+		}
+		props := map[string]string{}
+		for n, p := range sc.Properties {
+			props[n] = p.Type
+		}
+		require.Equal(t, fields, props, s.Name)
+		for _, n := range sc.Required {
+			require.Contains(t, props, n, s.Name)
+		}
+	}
 }

@@ -106,3 +106,41 @@ func TestSearchStopsOnContextCancel(t *testing.T) {
 	_, _, err = SearchContent(ctx, root, "needle", "", false, 0)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// expiringCtx reports DeadlineExceeded after okCalls successful Err() calls.
+type expiringCtx struct {
+	context.Context
+	okCalls int
+}
+
+func (c *expiringCtx) Err() error {
+	if c.okCalls > 0 {
+		c.okCalls--
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+func TestSearchDeadlineReturnsPartial(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, "a.txt", "needle")
+	writeTree(t, root, "b.txt", "needle")
+	writeTree(t, root, "c.txt", "needle")
+	// root + a.txt pass the walk's check, then the deadline hits.
+	paths, trunc, err := SearchFiles(&expiringCtx{Context: context.Background(), okCalls: 2}, root, "*.txt", 0)
+	require.NoError(t, err)
+	require.True(t, trunc)
+	require.Len(t, paths, 1)
+}
+
+func TestSearchContentDeadlineReturnsPartial(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, "a.txt", "needle")
+	writeTree(t, root, "b.txt", "needle")
+	writeTree(t, root, "c.txt", "needle")
+	ms, trunc, err := SearchContent(&expiringCtx{Context: context.Background(), okCalls: 3}, root, "needle", "", false, 0)
+	require.NoError(t, err)
+	require.True(t, trunc)
+	require.NotEmpty(t, ms)
+	require.Less(t, len(ms), 3)
+}

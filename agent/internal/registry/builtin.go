@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"time"
 
 	"mpc/internal/tools"
@@ -21,6 +22,9 @@ func decode(args json.RawMessage, v any) error {
 // typed wraps a handler taking decoded args of type A.
 func typed[A any](f func(ctx context.Context, a A) (any, error)) func(context.Context, json.RawMessage) (any, error) {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if raw == nil { // schema cross-check probe (see argTypeOf); Call never passes nil
+			return reflect.TypeFor[A](), nil
+		}
 		var a A
 		if err := decode(raw, &a); err != nil {
 			return nil, err
@@ -201,7 +205,7 @@ func Builtin() []ToolSpec {
 		},
 		{
 			Name:        "search_files",
-			Description: "Find files and folders by name under a root folder using a glob pattern (for example \"*.pdf\"). Stops after max_results or 20 seconds and reports truncated=true." + pathNote,
+			Description: "Find files and folders by name under a root folder using a glob pattern (for example \"*.pdf\"). Returns at most max_results results (default 200); stops after 20 seconds, returning what was found so far. truncated=true means the limit or the time budget was hit." + pathNote,
 			InputSchema: schema(`"root":{"type":"string","description":"Absolute folder to search under."},"pattern":{"type":"string","description":"Glob matched against names, e.g. *.txt."},"max_results":{"type":"integer","description":"Maximum number of paths to return."}`, "root", "pattern"),
 			Target:      targetOf("root", "pattern"),
 			Handler: typed(func(ctx context.Context, a struct {
@@ -223,7 +227,7 @@ func Builtin() []ToolSpec {
 		},
 		{
 			Name:        "search_content",
-			Description: "Search text inside files under a root folder for a substring. Optionally restrict to files whose name matches name_glob. Returns path, line number and line text per match. Stops after max_results or 20 seconds and reports truncated=true." + pathNote,
+			Description: "Search text inside files under a root folder for a substring. Optionally restrict to files whose name matches name_glob. Returns path, line number and line text per match. Returns at most max_results results (default 200); stops after 20 seconds, returning what was found so far. truncated=true means the limit or the time budget was hit." + pathNote,
 			InputSchema: schema(`"root":{"type":"string","description":"Absolute folder to search under."},"query":{"type":"string","description":"Text to look for."},"name_glob":{"type":"string","description":"Only search files whose name matches this glob, e.g. *.go."},"case_sensitive":{"type":"boolean","description":"Default false."},"max_results":{"type":"integer","description":"Maximum number of matches to return."}`, "root", "query"),
 			Target:      targetOf("root", "query"),
 			Handler: typed(func(ctx context.Context, a struct {

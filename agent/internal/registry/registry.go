@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,7 +117,10 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 	if !json.Valid(args) {
 		return fail(errors.New("invalid arguments: not valid JSON"))
 	}
-	res, err := spec.Handler(ctx, args)
+	if err := checkArgs(spec.InputSchema, args); err != nil {
+		return fail(err)
+	}
+	res, err := safeHandle(ctx, spec, args)
 	if err != nil {
 		return fail(err)
 	}
@@ -131,4 +135,49 @@ func safeTarget(f func(json.RawMessage) string, args json.RawMessage) (s string)
 		}
 	}()
 	return f(args)
+}
+
+// safeHandle runs the handler, converting a panic into an error.
+func safeHandle(ctx context.Context, spec ToolSpec, args json.RawMessage) (res any, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			res, err = nil, fmt.Errorf("internal error: %v", p)
+		}
+	}()
+	return spec.Handler(ctx, args)
+}
+
+// checkArgs enforces the tool schema's "required" list and additionalProperties:false.
+// Explicit empty values satisfy "required"; tools validate their own semantics.
+func checkArgs(schema, args json.RawMessage) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(args, &obj); err != nil {
+		return fmt.Errorf("invalid arguments: %v", err)
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	var sc struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(schema, &sc); err != nil {
+		return nil
+	}
+	for _, name := range sc.Required {
+		if _, ok := obj[name]; !ok {
+			return fmt.Errorf("invalid arguments: missing required %q", name)
+		}
+	}
+	var unknown []string
+	for k := range obj {
+		if _, ok := sc.Properties[k]; !ok {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("invalid arguments: unknown argument %q", unknown[0])
+	}
+	return nil
 }

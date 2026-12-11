@@ -3,6 +3,7 @@ package tools
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -78,6 +79,9 @@ func SearchFiles(ctx context.Context, root, pattern string, maxResults int) ([]s
 		out = append(out, path)
 		return false, nil
 	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return out, true, nil // deadline: partial results
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -114,6 +118,9 @@ func SearchContent(ctx context.Context, root, query, nameGlob string, caseSensit
 		}
 		return searchFile(ctx, path, needle, caseSensitive, maxResults, &out, &truncated)
 	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return out, true, nil // deadline: partial results
+	}
 	if err != nil {
 		return nil, false, err
 	}
