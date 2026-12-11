@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// injectable for tests
+var (
+	renameFn    = os.Rename
+	removeAllFn = os.RemoveAll
+)
+
 var errDestExists = errors.New("destination exists")
 
 // WriteFile writes content (encoding "utf-8" or "base64"), creating parent
@@ -165,16 +171,23 @@ func Move(src, dst string, overwrite bool) error {
 	if _, err := os.Lstat(s); err != nil {
 		return err
 	}
-	return withReplace(d, overwrite, func() error {
-		err := os.Rename(s, d)
+	crossed := false
+	err = withReplace(d, overwrite, func() error {
+		err := renameFn(s, d)
 		if err == nil || !isCrossDevice(err) {
 			return err
 		}
-		if err := copyTree(s, d); err != nil {
-			return err
-		}
-		return os.RemoveAll(s)
+		crossed = true
+		return copyTree(s, d)
 	})
+	if err != nil {
+		return err
+	}
+	if crossed {
+		// the copy is committed; a failure here must never roll back d
+		return removeAllFn(s)
+	}
+	return nil
 }
 
 // Copy copies a file or, recursively, a directory.

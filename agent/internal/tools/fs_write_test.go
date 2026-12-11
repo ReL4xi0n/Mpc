@@ -193,3 +193,28 @@ func TestMoveRenameFailureNotCrossDevice(t *testing.T) {
 	require.False(t, isCrossDevice(&os.LinkError{Op: "rename", Err: syscall.Errno(5)}))
 	require.True(t, isCrossDevice(&os.LinkError{Op: "rename", Err: crossDevErrno}))
 }
+
+func TestMoveCrossDeviceSourceDeleteFailureKeepsDest(t *testing.T) {
+	oldRename, oldRemove := renameFn, removeAllFn
+	t.Cleanup(func() { renameFn, removeAllFn = oldRename, oldRemove })
+	renameFn = func(a, b string) error {
+		return &os.LinkError{Op: "rename", Old: a, New: b, Err: crossDevErrno}
+	}
+	removeAllFn = func(string) error { return os.ErrPermission }
+
+	d := t.TempDir()
+	src, dst := filepath.Join(d, "src"), filepath.Join(d, "dst")
+	require.NoError(t, os.MkdirAll(src, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "f"), []byte("new"), 0o644))
+	require.NoError(t, os.MkdirAll(dst, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "old"), []byte("old"), 0o644))
+
+	require.ErrorIs(t, Move(src, dst, true), os.ErrPermission)
+	b, err := os.ReadFile(filepath.Join(dst, "f"))
+	require.NoError(t, err)
+	require.Equal(t, "new", string(b))
+	_, err = os.Stat(filepath.Join(dst, "old"))
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(filepath.Join(src, "f"))
+	require.NoError(t, err)
+}
