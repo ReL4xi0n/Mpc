@@ -1,0 +1,404 @@
+// Command mpc is the Windows tray app: it keeps a tunnel to the relay open so that remote
+// AIs holding the API key can use this PC's tools, and serves a localhost control page.
+//
+// Test hooks (environment):
+//
+//	MPC_NO_BROWSER=1       never open the browser (and never show a message box)
+//	MPC_UI_URL_FILE=<path> write the local control page URL to <path> once it is up
+//	MPC_RELAY_URL=<url>    relay to use (see config.ResolveRelayURL)
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"mpc/internal/activity"
+	"mpc/internal/apihandler"
+	"mpc/internal/config"
+	"mpc/internal/localui"
+	"mpc/internal/registry"
+	"mpc/internal/relayclient"
+	"mpc/internal/tray"
+	"mpc/internal/tunnel"
+)
+
+const (
+	instanceName = `Local\Mpc`
+	regMinDelay  = time.Second
+	regMaxDelay  = 60 * time.Second
+)
+
+func main() {
+	release, ok, err := acquireSingleInstance(instanceName)
+	if err != nil {
+		showError("Mpc başlatılamadı: " + err.Error())
+		os.Exit(1)
+	}
+	if !ok {
+		return // another instance is running: exit 0 silently
+	}
+
+	a, err := newApp()
+	if err != nil {
+		release()
+		showError("Mpc başlatılamadı: " + err.Error())
+		os.Exit(1)
+	}
+	tray.Run(a.menu()) // owns the main OS thread until Quit
+	a.shutdown()
+	release()
+	os.Exit(a.exitCode)
+}
+
+type app struct {
+	dir string
+	log *activity.Log
+	reg *registry.Registry
+
+	ctx    context.Context // cancelled on quit; stops registration and the tunnel
+	cancel context.CancelFunc
+
+	changed      chan struct{} // tray refresh signal (buffered 1)
+	accepted     chan struct{} // closed once the user accepted
+	acceptOnce   sync.Once
+	rotateMu     sync.Mutex // one key rotation at a time
+	shutdownOnce sync.Once
+
+	mu       sync.Mutex // guards the fields below
+	cfg      config.Config
+	relayURL string
+	tun      *tunnel.Client
+	tunDone  chan struct{}
+	uiURL    string
+	stopUI   func()
+	exitCode int
+}
+
+func newApp() (*app, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	log, err := activity.Open(filepath.Join(dir, "logs"))
+	if err != nil {
+		return nil, err
+	}
+	reg := registry.New(log)
+	for _, s := range registry.Builtin() {
+		reg.Add(s)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &app{
+		dir:      dir,
+		log:      log,
+		reg:      reg,
+		ctx:      ctx,
+		cancel:   cancel,
+		changed:  make(chan struct{}, 1),
+		accepted: make(chan struct{}),
+	}, nil
+}
+
+func (a *app) menu() tray.Menu {
+	return tray.Menu{
+		Status: a.status,
+		MCPURL: func() string { return a.uiState().MCPURL },
+		APIKey: func() string { return a.uiState().APIKey },
+		Paused: a.reg.Paused,
+		SetPaused: func(p bool) {
+			a.reg.SetPaused(p)
+			a.notify()
+		},
+		OpenPanel: func() {
+			a.mu.Lock()
+			u := a.uiURL
+			a.mu.Unlock()
+			if u != "" {
+				openBrowser(u)
+			}
+		},
+		RotateKey: a.rotateKey,
+		Autostart: config.Autostart,
+		SetAutostart: func(enabled bool) error {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			return config.SetAutostart(enabled, exe)
+		},
+		Changed: a.changed,
+		OnReady: a.start,
+		OnQuit:  a.shutdown,
+	}
+}
+
+// notify asks the tray to refresh; never blocks.
+func (a *app) notify() {
+	select {
+	case a.changed <- struct{}{}:
+	default:
+	}
+}
+
+// status: paused overrides the tunnel; before the tunnel exists the app is "connecting".
+func (a *app) status() string {
+	if a.reg.Paused() {
+		return "paused"
+	}
+	a.mu.Lock()
+	t := a.tun
+	a.mu.Unlock()
+	if t == nil {
+		return string(tunnel.StatusConnecting)
+	}
+	return string(t.Status())
+}
+
+func (a *app) uiState() localui.State {
+	st := localui.State{Status: a.status(), Paused: a.reg.Paused()}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st.Accepted = a.cfg.Accepted
+	base := strings.TrimRight(a.relayURL, "/")
+	if a.cfg.DeviceID != "" {
+		st.HeaderBaseURL = base + "/d/" + a.cfg.DeviceID
+	}
+	if a.cfg.APIKey != "" {
+		st.APIKey = a.cfg.APIKey
+		st.MCPURL = base + "/k/" + a.cfg.APIKey + "/mcp"
+		st.OpenAPIURL = base + "/k/" + a.cfg.APIKey + "/openapi.json"
+	}
+	return st
+}
+
+// start runs the startup flow on its own goroutine while the tray is already visible:
+// load config → local UI → consent → registration → tunnel.
+func (a *app) start() {
+	cfg, _, err := config.Load(a.dir)
+	if err != nil {
+		a.fail("Ayarlar okunamadı: " + err.Error())
+		return
+	}
+	a.mu.Lock()
+	a.cfg = cfg
+	a.relayURL = config.ResolveRelayURL(cfg)
+	a.mu.Unlock()
+	if cfg.Accepted {
+		a.acceptOnce.Do(func() { close(a.accepted) })
+	}
+
+	uiURL, stopUI, err := localui.Start(a.log, localui.Actions{
+		State:  a.uiState,
+		Accept: a.accept,
+		Pause: func() {
+			a.reg.SetPaused(true)
+			a.notify()
+		},
+		Resume: func() {
+			a.reg.SetPaused(false)
+			a.notify()
+		},
+		RotateKey: a.rotateKey,
+	})
+	if err != nil {
+		a.fail("Kontrol paneli başlatılamadı: " + err.Error())
+		return
+	}
+	stopUI = sync.OnceFunc(stopUI) // shutdown may race with the check below
+	a.mu.Lock()
+	a.uiURL, a.stopUI = uiURL, stopUI
+	a.mu.Unlock()
+	if a.ctx.Err() != nil { // quit while starting
+		stopUI()
+		return
+	}
+	if p := os.Getenv("MPC_UI_URL_FILE"); p != "" {
+		_ = os.WriteFile(p, []byte(uiURL), 0o600)
+	}
+
+	if !cfg.Accepted {
+		openBrowser(uiURL)
+		select {
+		case <-a.accepted:
+		case <-a.ctx.Done():
+			return
+		}
+	}
+
+	if !a.ensureRegistered() {
+		return // quitting
+	}
+
+	a.mu.Lock()
+	relayURL, id, secret := a.relayURL, a.cfg.DeviceID, a.cfg.DeviceSecret
+	a.mu.Unlock()
+	base := strings.TrimRight(relayURL, "/")
+	h := apihandler.New(a.reg, func() string { return base + "/d/" + id })
+	tun := tunnel.NewClient(relayURL, id, secret, h)
+	tun.OnStatus(func(tunnel.Status) { a.notify() })
+	done := make(chan struct{})
+	a.mu.Lock()
+	a.tun, a.tunDone = tun, done
+	a.mu.Unlock()
+	a.notify()
+	go func() {
+		defer close(done)
+		_ = tun.Run(a.ctx) // ErrReplaced leaves the status at "replaced"
+		a.notify()
+	}()
+}
+
+// ensureRegistered registers the device if needed, retrying with backoff until it succeeds.
+// It returns false only when the app is quitting.
+func (a *app) ensureRegistered() bool {
+	a.mu.Lock()
+	registered, relayURL := a.cfg.DeviceID != "", a.relayURL
+	a.mu.Unlock()
+	if registered {
+		return true
+	}
+	delay := regMinDelay
+	for {
+		id, secret, key, err := relayclient.Register(a.ctx, relayURL)
+		if err == nil {
+			a.mu.Lock()
+			c := a.cfg
+			c.DeviceID, c.DeviceSecret, c.APIKey = id, secret, key
+			err = config.Save(a.dir, c)
+			if err == nil {
+				a.cfg = c
+			}
+			a.mu.Unlock()
+			if err != nil {
+				a.fail("Ayarlar kaydedilemedi: " + err.Error())
+				return false
+			}
+			a.notify()
+			return true
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-a.ctx.Done():
+			t.Stop()
+			return false
+		case <-t.C:
+		}
+		delay = min(delay*2, regMaxDelay)
+	}
+}
+
+func (a *app) accept() error {
+	a.mu.Lock()
+	if !a.cfg.Accepted {
+		c := a.cfg
+		c.Accepted = true
+		if err := config.Save(a.dir, c); err != nil {
+			a.mu.Unlock()
+			return fmt.Errorf("ayarlar kaydedilemedi: %w", err)
+		}
+		a.cfg = c
+	}
+	a.mu.Unlock()
+	a.acceptOnce.Do(func() { close(a.accepted) })
+	a.notify()
+	return nil
+}
+
+func (a *app) rotateKey() error {
+	a.rotateMu.Lock()
+	defer a.rotateMu.Unlock()
+	a.mu.Lock()
+	relayURL, id, secret := a.relayURL, a.cfg.DeviceID, a.cfg.DeviceSecret
+	a.mu.Unlock()
+	if id == "" {
+		return errors.New("cihaz henüz kaydedilmedi")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	key, err := relayclient.RotateKey(ctx, relayURL, id, secret)
+	if err != nil {
+		return fmt.Errorf("anahtar yenilenemedi: %w", err)
+	}
+	// The old key no longer works, so the new one is kept in memory even if saving fails.
+	a.mu.Lock()
+	a.cfg.APIKey = key
+	err = config.Save(a.dir, a.cfg)
+	a.mu.Unlock()
+	a.notify()
+	if err != nil {
+		return fmt.Errorf("yeni anahtar kaydedilemedi: %w", err)
+	}
+	return nil
+}
+
+// shutdown stops the tunnel and the local UI. Idempotent.
+func (a *app) shutdown() {
+	a.shutdownOnce.Do(func() {
+		a.cancel()
+		a.mu.Lock()
+		stop, done := a.stopUI, a.tunDone
+		a.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		if done != nil {
+			select { // give the tunnel a moment to close the socket cleanly
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
+		}
+	})
+}
+
+// fail reports a fatal startup error and quits the app with exit code 1.
+func (a *app) fail(msg string) {
+	a.mu.Lock()
+	a.exitCode = 1
+	a.mu.Unlock()
+	showError(msg)
+	a.shutdown()
+	tray.Quit()
+}
+
+func headless() bool { return os.Getenv("MPC_NO_BROWSER") == "1" }
+
+// openBrowser opens u in the default browser via ShellExecute (no console window).
+func openBrowser(u string) {
+	if headless() {
+		return
+	}
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err == nil || errors.Is(err, syscall.Errno(windows.S_FALSE)) {
+			defer windows.CoUninitialize()
+		}
+		verb, _ := windows.UTF16PtrFromString("open")
+		file, err := windows.UTF16PtrFromString(u)
+		if err != nil {
+			return
+		}
+		_ = windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
+	}()
+}
+
+// showError shows a message box (the exe has no console); in headless test mode it writes to stderr.
+func showError(msg string) {
+	if headless() {
+		fmt.Fprintln(os.Stderr, "mpc:", msg)
+		return
+	}
+	text, _ := windows.UTF16PtrFromString(msg)
+	caption, _ := windows.UTF16PtrFromString("Mpc")
+	_, _ = windows.MessageBox(0, text, caption, windows.MB_OK|windows.MB_ICONERROR)
+}

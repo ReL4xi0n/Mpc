@@ -3,6 +3,7 @@ module mpc
 go 1.27.5
 
 require (
+	fyne.io/systray v1.12.2
 	github.com/coder/websocket v1.8.16
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/stretchr/testify v1.12.1
@@ -10,6 +11,7 @@ require (
 )
 
 require (
+	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
