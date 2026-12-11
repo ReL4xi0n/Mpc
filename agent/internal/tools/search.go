@@ -57,19 +57,19 @@ func walkSearch(ctx context.Context, root string, fn func(path string, d fs.DirE
 }
 
 // SearchFiles finds files and directories whose base name matches the glob
-// pattern (filepath.Match syntax, case-insensitive).
+// pattern (filepath.Match syntax, case-insensitive with Turkish I/İ/ı/i folding).
 func SearchFiles(ctx context.Context, root, pattern string, maxResults int) ([]string, bool, error) {
 	if maxResults <= 0 {
 		maxResults = defaultSearchMax
 	}
-	pat := strings.ToLower(pattern)
+	pat := foldCase(pattern)
 	if _, err := filepath.Match(pat, ""); err != nil {
 		return nil, false, err
 	}
 	out := []string{}
 	truncated := false
 	err := walkSearch(ctx, root, func(path string, d fs.DirEntry) (bool, error) {
-		if ok, _ := filepath.Match(pat, strings.ToLower(d.Name())); !ok {
+		if ok, _ := filepath.Match(pat, foldCase(d.Name())); !ok {
 			return false, nil
 		}
 		if len(out) >= maxResults {
@@ -89,13 +89,13 @@ func SearchFiles(ctx context.Context, root, pattern string, maxResults int) ([]s
 }
 
 // SearchContent finds lines containing query in text files under root.
-// nameGlob (optional) filters by base name, case-insensitively. Binary files
+// nameGlob (optional) filters by base name, case-insensitively (as SearchFiles). Binary files
 // and files over 5 MiB are skipped.
 func SearchContent(ctx context.Context, root, query, nameGlob string, caseSensitive bool, maxResults int) ([]Match, bool, error) {
 	if maxResults <= 0 {
 		maxResults = defaultSearchMax
 	}
-	glob := strings.ToLower(nameGlob)
+	glob := foldCase(nameGlob)
 	if glob != "" {
 		if _, err := filepath.Match(glob, ""); err != nil {
 			return nil, false, err
@@ -112,7 +112,7 @@ func SearchContent(ctx context.Context, root, query, nameGlob string, caseSensit
 			return false, nil
 		}
 		if glob != "" {
-			if ok, _ := filepath.Match(glob, strings.ToLower(d.Name())); !ok {
+			if ok, _ := filepath.Match(glob, foldCase(d.Name())); !ok {
 				return false, nil
 			}
 		}
@@ -169,11 +169,16 @@ func searchFile(ctx context.Context, path, needle string, caseSensitive bool, ma
 	return false, nil // read errors / over-long lines: skip the rest of this file
 }
 
-var turkishFold = strings.NewReplacer("\u0131", "i", "i\u0307", "i")
+var turkishFold = strings.NewReplacer(
+	"\u0131", "i", "i\u0307", "i",
+	"ç", "c", "ğ", "g", "ö", "o", "ş", "s", "ü", "u",
+)
 
 // foldCase lowercases s and additionally folds Turkish dotless i (ı) and
 // dotted capital İ (lowered by Go to i + U+0307) to plain i, so that "I"/"İ"/"ı"/"i"
-// all match each other in case-insensitive search ("ÇALIŞMA" finds "çalışma").
+// all match each other in case-insensitive search ("ÇALIŞMA" finds "çalışma"). The
+// other Turkish letters fold to their ASCII base (ç→c, ğ→g, ö→o, ş→s, ü→u), so a
+// query typed without Turkish characters still matches ("ISIK" finds "ışık").
 func foldCase(s string) string {
 	return turkishFold.Replace(strings.ToLower(s))
 }

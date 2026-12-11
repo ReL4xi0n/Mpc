@@ -144,3 +144,26 @@ func TestSearchContentDeadlineReturnsPartial(t *testing.T) {
 	require.NotEmpty(t, ms)
 	require.Less(t, len(ms), 3)
 }
+
+// M6: name matching folds Turkish I/İ/ı/i like content search does.
+func TestSearchFilesTurkishFold(t *testing.T) {
+	root := t.TempDir()
+	want := writeTree(t, root, "ışık.txt", "x")
+	writeTree(t, root, "other.txt", "x")
+	for _, pat := range []string{"*ISIK*", "*IŞIK*", "*ışık*", "*İŞİK*", "*isik*"} {
+		got, _, err := SearchFiles(context.Background(), root, pat, 0)
+		require.NoError(t, err)
+		require.Equal(t, []string{want}, got, pat)
+	}
+	ms, _, err := SearchContent(context.Background(), root, "x", "*ISIK*", false, 0)
+	require.NoError(t, err)
+	require.Len(t, ms, 1)
+	require.Equal(t, want, ms[0].Path)
+
+	// content search uses the same folding
+	writeTree(t, root, "notlar.md", "Bugün ÇALIŞMA günü\n")
+	ms, _, err = SearchContent(context.Background(), root, "calisma", "", false, 0)
+	require.NoError(t, err)
+	require.Len(t, ms, 1)
+	require.Equal(t, "Bugün ÇALIŞMA günü", ms[0].Text)
+}
