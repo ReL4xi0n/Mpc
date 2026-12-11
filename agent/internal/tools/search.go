@@ -19,9 +19,9 @@ const (
 
 // Match is one matching line of a content search.
 type Match struct {
-	Path string
-	Line int
-	Text string
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
 }
 
 // walkSearch walks root, skipping unreadable entries silently. Only a failure

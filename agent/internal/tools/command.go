@@ -20,12 +20,12 @@ const (
 
 // CmdResult is the outcome of RunCommand.
 type CmdResult struct {
-	ExitCode   int
-	Stdout     string
-	Stderr     string
-	TimedOut   bool
-	Truncated  bool
-	DurationMs int64
+	ExitCode   int    `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	TimedOut   bool   `json:"timed_out"`
+	Truncated  bool   `json:"truncated"`
+	DurationMs int64  `json:"duration_ms"`
 }
 
 // cappedBuffer keeps at most max bytes and silently discards the rest (while

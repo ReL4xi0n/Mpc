@@ -18,26 +18,26 @@ const (
 )
 
 type Entry struct {
-	Name     string
-	Type     string // "file" | "dir" | "symlink"
-	Size     int64
-	Modified time.Time
+	Name     string    `json:"name"`
+	Type     string    `json:"type"` // "file" | "dir" | "symlink"
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
 }
 
 type ReadResult struct {
-	Content    string
-	Encoding   string // "utf-8" | "base64"
-	TotalLines int
-	Truncated  bool
+	Content    string `json:"content"`
+	Encoding   string `json:"encoding"` // "utf-8" | "base64"
+	TotalLines int    `json:"total_lines"`
+	Truncated  bool   `json:"truncated"`
 }
 
 type Info struct {
-	Path     string
-	Type     string
-	Size     int64
-	Modified time.Time
-	Created  time.Time
-	ReadOnly bool
+	Path     string    `json:"path"`
+	Type     string    `json:"type"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+	Created  time.Time `json:"created"`
+	ReadOnly bool      `json:"read_only"`
 }
 
 func typeOf(m os.FileMode) string {

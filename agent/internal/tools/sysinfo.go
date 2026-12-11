@@ -8,12 +8,12 @@ import (
 
 // SysInfo describes the host for remote AIs.
 type SysInfo struct {
-	OS       string
-	Hostname string
-	User     string
-	Home     string
-	Drives   []string
-	Folders  map[string]string // Desktop, Documents, Downloads
+	OS       string            `json:"os"`
+	Hostname string            `json:"hostname"`
+	User     string            `json:"user"`
+	Home     string            `json:"home"`
+	Drives   []string          `json:"drives"`
+	Folders  map[string]string `json:"folders"` // Desktop, Documents, Downloads
 }
 
 // SystemInfo gathers basic host facts. Failures leave fields empty.
