@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mpc</title>
+<style nonce="{{.Nonce}}">
+:root{--bg:#f6f7f9;--fg:#1b1f24;--card:#fff;--line:#d5d9df;--mut:#5b6572;--acc:#1f5fbf;--accfg:#fff;--bad:#b42318;--ok:#1a7f37}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--fg:#e8eaed;--card:#1d2127;--line:#363c45;--mut:#a0a8b3;--acc:#6aa5ff;--accfg:#0b1220;--bad:#ff8a80;--ok:#5fd17f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:46rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+h1{font-size:1.5rem;margin:0 0 1rem}
+h2{font-size:1.05rem;margin:0 0 .5rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:.6rem;padding:1rem;margin-bottom:1rem}
+button{font:inherit;padding:.5rem .9rem;border-radius:.4rem;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button.primary{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
+button.danger{color:var(--bad);border-color:var(--bad)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.field{display:flex;gap:.5rem;margin:.25rem 0 .9rem}
+.field input{flex:1;min-width:0;font:.9rem ui-monospace,Consolas,monospace;padding:.5rem;border:1px solid var(--line);border-radius:.4rem;background:var(--bg);color:var(--fg)}
+label{display:block;font-weight:600;font-size:.9rem}
+.status{font-weight:600}
+.status[data-s=connected]{color:var(--ok)}
+.status[data-s=offline],.status[data-s=replaced]{color:var(--bad)}
+.hint{color:var(--mut);font-size:.9rem}
+#log{list-style:none;margin:0;padding:0;max-height:22rem;overflow:auto;font-size:.9rem}
+#log li{padding:.35rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#log .bad{color:var(--bad)}
+.t{color:var(--mut);font-variant-numeric:tabular-nums}
+dialog{border:1px solid var(--line);border-radius:.6rem;background:var(--card);color:var(--fg);max-width:28rem;padding:1.25rem;overscroll-behavior:contain}
+dialog::backdrop{background:rgba(0,0,0,.5);overflow:hidden;overscroll-behavior:contain}
+dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
+[hidden]{display:none!important}
+.err{color:var(--bad)}
+</style>
+</head>
+<body data-token="{{.Token}}">
+<main>
+<h1>Mpc</h1>
+
+<section id="consent" hidden aria-labelledby="consent-h">
+<h2 id="consent-h">Önemli uyarı</h2>
+<p>Bu uygulamayı açtığınızda, adresi ve anahtarı verdiğiniz AI bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir: dosyaları okuyabilir, değiştirebilir, silebilir ve komut çalıştırabilir.</p>
+<button type="button" class="primary" id="accept">Anladım, devam et</button>
+</section>
+
+<div id="app" hidden>
+<section aria-labelledby="st-h">
+<h2 id="st-h">Durum</h2>
+<p class="row"><span class="status" id="status" data-s="">…</span>
+<button type="button" id="toggle">Duraklat</button></p>
+</section>
+
+<section aria-labelledby="conn-h">
+<h2 id="conn-h">Bağlantı bilgileri</h2>
+<label for="mcp">MCP adresi (anahtar dahil)</label>
+<div class="field"><input id="mcp" readonly><button type="button" data-copy="mcp">Kopyala</button></div>
+<label for="key">API anahtarı</label>
+<div class="field"><input id="key" readonly><button type="button" data-copy="key">Kopyala</button></div>
+<label for="hdr">Adres (başlıkla kimlik doğrulama)</label>
+<div class="field"><input id="hdr" readonly><button type="button" data-copy="hdr">Kopyala</button></div>
+<label for="oas">OpenAPI adresi</label>
+<div class="field"><input id="oas" readonly><button type="button" data-copy="oas">Kopyala</button></div>
+<p class="hint">Bu anahtar bilgisayarınıza tam erişim verir. Kimseyle paylaşmayın.</p>
+<p class="row"><button type="button" class="danger" id="rotate">Anahtarı yenile</button>
+<span id="msg" role="status" class="hint"></span></p>
+</section>
+
+<section aria-labelledby="act-h">
+<h2 id="act-h">Etkinlik</h2>
+<ul id="log" role="log" aria-live="polite" aria-relevant="additions" tabindex="0" aria-labelledby="act-h"></ul>
+<p class="hint" id="empty">Henüz etkinlik yok.</p>
+</section>
+</div>
+
+<dialog id="rotdlg" aria-labelledby="rot-h">
+<h1 id="rot-h" style="font-size:1.15rem">Anahtar yenilensin mi?</h1>
+<p>Eski anahtar hemen geçersiz olur. Bağlı AI hizmetlerini yeni anahtarla yeniden ayarlamanız gerekir.</p>
+<form method="dialog">
+<button value="cancel" autofocus>Vazgeç</button>
+<button value="ok" class="danger">Anahtarı yenile</button>
+</form>
+</dialog>
+</main>
+
+<script nonce="{{.Nonce}}">
+(() => {
+  const token = document.body.dataset.token;
+  const $ = (id) => document.getElementById(id);
+  const labels = {connecting:'Bağlanıyor…',connected:'Bağlı',offline:'Çevrimdışı',replaced:'Başka yerde açıldı',paused:'Duraklatıldı'};
+  let paused = false;
+
+  const post = async (name) => {
+    const r = await fetch('/api/' + name, {method:'POST', headers:{'X-Mpc-Token': token}});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  };
+  const say = (t, bad) => { const m = $('msg'); m.textContent = t; m.className = bad ? 'err' : 'hint'; };
+
+  function render(s) {
+    $('consent').hidden = s.Accepted;
+    $('app').hidden = !s.Accepted;
+    const st = $('status');
+    st.textContent = labels[s.Status] || s.Status;
+    st.dataset.s = s.Status;
+    paused = !!s.Paused || s.Status === 'paused';
+    $('toggle').textContent = paused ? 'Devam et' : 'Duraklat';
+    $('mcp').value = s.MCPURL || '';
+    $('key').value = s.APIKey || '';
+    $('hdr').value = s.HeaderBaseURL || '';
+    $('oas').value = s.OpenAPIURL || '';
+  }
+  async function refresh() {
+    try {
+      const r = await fetch('/api/state');
+      if (r.ok) render(await r.json());
+    } catch (_) {}
+  }
+  async function act(name) {
+    try { render(await post(name)); say(''); } catch (e) { say('Hata: ' + e.message, true); }
+  }
+
+  $('accept').addEventListener('click', () => act('accept'));
+  $('toggle').addEventListener('click', () => act(paused ? 'resume' : 'pause'));
+  document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($(b.dataset.copy).value); say('Kopyalandı.'); }
+    catch (_) { $(b.dataset.copy).select(); say('Kopyalanamadı; metin seçildi, Ctrl+C ile kopyalayın.', true); }
+  }));
+  const dlg = $('rotdlg');
+  $('rotate').addEventListener('click', () => dlg.showModal());
+  dlg.addEventListener('close', () => {
+    const v = dlg.returnValue; dlg.returnValue = '';
+    if (v === 'ok') act('rotate');
+  });
+
+  const log = $('log');
+  function add(e) {
+    const li = document.createElement('li');
+    const t = document.createElement('span'); t.className = 't';
+    t.textContent = new Date(e.time).toLocaleTimeString('tr-TR') + ' ';
+    const body = document.createElement('span');
+    body.textContent = e.tool + (e.target ? ' · ' + e.target : '') + ' · ' + e.via + ' · ' + (e.ok ? 'Başarılı' : 'Hata' + (e.error ? ': ' + e.error : '')) + ' · ' + e.duration_ms + ' ms';
+    if (!e.ok) li.className = 'bad';
+    li.append(t, body);
+    log.prepend(li);
+    while (log.children.length > 200) log.lastChild.remove();
+    $('empty').hidden = true;
+  }
+  const es = new EventSource('/api/activity');
+  es.onmessage = (m) => { try { add(JSON.parse(m.data)); } catch (_) {} };
+
+  refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>
