@@ -41,6 +41,14 @@ export const FORWARD_PATH = "/__mpc/forward"; // ?m=<method>&p=<path+query>
 /** Head timeout: how long to wait for the app's `head` frame. */
 export const HEAD_TIMEOUT_MS = 630_000;
 
+/**
+ * An agent socket with no sign of life (connect, `ping`, or any frame) for this long is
+ * treated as dead: 2.5 × the app's 30 s ping interval. After PC sleep or a silent network
+ * loss the socket still looks OPEN; without this check requests would wait for the head
+ * timeout instead of failing fast with 503 device_offline.
+ */
+export const STALE_AFTER_MS = 75_000;
+
 const AGENT_TAG = "agent";
 
 function jsonError(status: number, error: string, message: string): Response {
@@ -63,7 +71,11 @@ const NULL_BODY_STATUS = new Set([204, 205, 304]);
 export class DeviceObject extends DurableObject<Env> {
   /** Overridable in tests. */
   headTimeoutMs = HEAD_TIMEOUT_MS;
+  /** Overridable in tests. */
+  staleAfterMs = STALE_AFTER_MS;
   private pending = new Map<string, Pending>();
+  /** Last frame (other than the auto-answered ping) per connection id; memory only. */
+  private lastFrameAt = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,11 +128,12 @@ export class DeviceObject extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [AGENT_TAG]);
-    server.serializeAttachment({ conn: crypto.randomUUID() });
+    server.serializeAttachment({ conn: crypto.randomUUID(), at: Date.now() } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.lastFrameAt.set(connOf(ws), Date.now());
     const f = parseAppFrame(message);
     if (!f) return;
     const p = this.pending.get(f.id);
@@ -196,6 +209,7 @@ export class DeviceObject extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    this.lastFrameAt.delete(connOf(ws));
     this.failConnection(connOf(ws), "The Mpc app disconnected before responding.");
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
@@ -205,13 +219,42 @@ export class DeviceObject extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    this.lastFrameAt.delete(connOf(ws));
     this.failConnection(connOf(ws), "The Mpc app connection failed.");
+  }
+
+  /** Newest sign of life of an agent socket (ms since epoch). */
+  private lastSeen(ws: WebSocket): number {
+    const a = attachmentOf(ws);
+    return Math.max(
+      this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0,
+      a?.at ?? 0,
+      this.lastFrameAt.get(a?.conn ?? "") ?? 0,
+    );
+  }
+
+  /** The open, live agent socket, if any. A stale one is closed (1011 "stale") on the way. */
+  private liveAgent(): WebSocket | undefined {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets(AGENT_TAG)) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (now - this.lastSeen(ws) <= this.staleAfterMs) return ws;
+      const conn = connOf(ws);
+      this.lastFrameAt.delete(conn);
+      this.failConnection(conn, "The Mpc app connection went silent.");
+      try {
+        ws.close(1011, "stale");
+      } catch {
+        // already closing
+      }
+    }
+    return undefined;
   }
 
   // ---- AI side ----------------------------------------------------------
 
   private async tunnelRequest(request: Request, method: string, path: string): Promise<Response> {
-    const ws = this.ctx.getWebSockets(AGENT_TAG).find((w) => w.readyState === WebSocket.OPEN);
+    const ws = this.liveAgent();
     if (!ws) return Response.json(OFFLINE_BODY, { status: 503 });
 
     const body = new Uint8Array(await request.arrayBuffer());
@@ -293,7 +336,16 @@ export class DeviceObject extends DurableObject<Env> {
   }
 }
 
+/** Per-socket data that survives hibernation. `at`: connect time (ms since epoch). */
+interface Attachment {
+  conn: string;
+  at: number;
+}
+
+function attachmentOf(ws: WebSocket): Partial<Attachment> | null {
+  return ws.deserializeAttachment() as Partial<Attachment> | null;
+}
+
 function connOf(ws: WebSocket): string {
-  const a = ws.deserializeAttachment() as { conn?: string } | null;
-  return a?.conn ?? "";
+  return attachmentOf(ws)?.conn ?? "";
 }

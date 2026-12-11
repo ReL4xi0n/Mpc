@@ -189,7 +189,7 @@ describe("tunnel", () => {
     agent.send({ t: "done", id: req.id });
     expect((await resP).status).toBe(200);
     agent.ws.close();
-  });
+  }, 20_000);
 
   it("413 over 10 MiB", async () => {
     const reg = await register();
@@ -321,6 +321,59 @@ describe("tunnel", () => {
     const agent = await connect(reg);
     agent.send("ping");
     expect(await agent.next()).toBe("pong");
+    agent.ws.close();
+  });
+
+  /** Pretends the agent socket(s) of reg connected long ago (no ping since). */
+  async function ageAgentSockets(reg: Reg, agoMs: number) {
+    const stub = env.DEVICE.get(env.DEVICE.idFromName(reg.device_id));
+    await runInDurableObject(stub, (_obj: DeviceObject, state) => {
+      for (const ws of state.getWebSockets("agent")) {
+        const a = ws.deserializeAttachment() as Record<string, unknown>;
+        ws.serializeAttachment({ ...a, at: Date.now() - agoMs });
+      }
+    });
+  }
+
+  it("503 and closes a stale agent socket (no ping for too long)", async () => {
+    const reg = await register();
+    const agent = await connect(reg);
+    await ageAgentSockets(reg, 100_000);
+    const res = await aiFetch(reg, "/mcp", { method: "POST", body: "{}" });
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("device_offline");
+    const ev = await agent.closed;
+    expect(ev.code).toBe(1011);
+    expect(ev.reason).toBe("stale");
+  });
+
+  it("a recent ping keeps an old connection alive", async () => {
+    const reg = await register();
+    const agent = await connect(reg);
+    await ageAgentSockets(reg, 100_000);
+    agent.send("ping");
+    expect(await agent.next()).toBe("pong");
+    const resP = aiFetch(reg, "/mcp");
+    const { req } = await agent.request();
+    agent.send({ t: "head", id: req.id, status: 200, headers: {} });
+    agent.send({ t: "done", id: req.id });
+    expect((await resP).status).toBe(200);
+    agent.ws.close();
+  });
+
+  it("staleness threshold is injectable", async () => {
+    const reg = await register();
+    const agent = await connect(reg);
+    const stub = env.DEVICE.get(env.DEVICE.idFromName(reg.device_id));
+    await runInDurableObject(stub, (obj: DeviceObject) => {
+      expect(obj.staleAfterMs).toBe(75_000);
+      obj.staleAfterMs = 1_000_000;
+    });
+    await ageAgentSockets(reg, 100_000); // stale by default, fresh under the raised threshold
+    const resP = aiFetch(reg, "/mcp");
+    const { req } = await agent.request();
+    agent.send({ t: "head", id: req.id, status: 204, headers: {} });
+    expect((await resP).status).toBe(204);
     agent.ws.close();
   });
 

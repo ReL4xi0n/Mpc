@@ -3,6 +3,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-11",
   "compatibility_flags": ["enable_request_signal"],
+  // API keys appear in /k/<key>/ URLs: platform request logs must stay off.
+  "observability": { "enabled": false },
   "durable_objects": {
     "bindings": [{ "name": "DEVICE", "class_name": "DeviceObject" }]
   },
