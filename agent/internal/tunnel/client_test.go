@@ -446,3 +446,46 @@ func TestTunnelServesMCPInitialize(t *testing.T) {
 	require.True(t, strings.Contains(string(r.body), `"serverInfo"`), string(r.body))
 	require.Contains(t, string(r.body), `"name":"mpc"`)
 }
+
+// M3: an out-of-range status (for example WriteHeader(0)) becomes a 500 head, never a head without status.
+func TestInvalidStatusBecomes500(t *testing.T) {
+	f := newFakeRelay(t)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/zero":
+			w.WriteHeader(0)
+		case "/big":
+			w.WriteHeader(600)
+			_, _ = io.WriteString(w, "x")
+		}
+	})
+	startClient(t, f, h)
+	conn := f.next(t)
+	sendReq(t, conn, "z1", "GET", "/zero", nil, nil)
+	r := collect(t, conn, "z1")
+	require.Equal(t, 500, r.status)
+	sendReq(t, conn, "z2", "GET", "/big", nil, nil)
+	r = collect(t, conn, "z2")
+	require.Equal(t, 500, r.status)
+	require.Equal(t, "x", string(r.body))
+}
+
+// I4b: a 401 on connect (device unknown to the relay) stops Run with ErrUnauthorized, without redialling.
+func TestUnauthorizedStopsRun(t *testing.T) {
+	f := newFakeRelay(t)
+	c := NewClient(f.srv.URL, "dev1", "wrong", http.NotFoundHandler())
+	c.minBackoff = 10 * time.Millisecond
+	c.maxBackoff = 50 * time.Millisecond
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { done <- c.Run(ctx) }()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrUnauthorized)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run kept retrying after 401")
+	}
+	require.Equal(t, StatusUnauthorized, c.Status())
+	require.Equal(t, int32(1), f.dials.Load())
+}

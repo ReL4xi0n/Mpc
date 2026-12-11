@@ -26,11 +26,18 @@ const (
 	StatusConnected  Status = "connected"
 	StatusOffline    Status = "offline"
 	StatusReplaced   Status = "replaced" // a newer connection for this device took over; Run stopped
+	// StatusUnauthorized: the relay rejected the device secret (401 on connect); Run stopped.
+	StatusUnauthorized Status = "unauthorized"
 )
 
 // ErrReplaced is returned by Run when the relay closed the socket with code 4000
 // (another connection for the same device replaced this one).
 var ErrReplaced = errors.New("tunnel: connection replaced by a newer one")
+
+// ErrUnauthorized is returned by Run when the relay answers the connect request with 401:
+// the relay does not know this device or its secret (relay changed or its state was wiped).
+// Retrying cannot help; the caller must register again.
+var ErrUnauthorized = errors.New("tunnel: relay rejected the device credentials")
 
 const (
 	closeReplaced = 4000
@@ -109,8 +116,9 @@ func (c *Client) setStatus(s Status) {
 	}
 }
 
-// Run connects to the relay and serves requests until ctx is cancelled (returns nil) or the
-// connection is replaced by a newer one (returns ErrReplaced). Dropped connections are retried
+// Run connects to the relay and serves requests until ctx is cancelled (returns nil), the
+// connection is replaced by a newer one (returns ErrReplaced) or the relay rejects the device
+// credentials (returns ErrUnauthorized). Dropped connections are retried
 // with a backoff of 1 s doubling to 60 s, reset after a connection that lasted 30 s.
 // Run must not be called concurrently on the same Client.
 func (c *Client) Run(ctx context.Context) error {
@@ -130,6 +138,10 @@ func (c *Client) Run(ctx context.Context) error {
 		if errors.Is(err, ErrReplaced) && ctx.Err() == nil {
 			c.setStatus(StatusReplaced)
 			return ErrReplaced
+		}
+		if errors.Is(err, ErrUnauthorized) && ctx.Err() == nil {
+			c.setStatus(StatusUnauthorized)
+			return ErrUnauthorized
 		}
 		c.setStatus(StatusOffline)
 		if ctx.Err() != nil {
@@ -180,11 +192,14 @@ func connectURL(relayURL, deviceID string) (string, error) {
 // runOnce dials, serves one connection until it ends, and reports how long it was up.
 func (c *Client) runOnce(ctx context.Context, u, host string) (time.Duration, error) {
 	dctx, cancel := context.WithTimeout(ctx, c.dialTimeout)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.secret}},
 	})
 	cancel()
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return 0, ErrUnauthorized
+		}
 		return 0, err
 	}
 	conn.SetReadLimit(readLimit)
@@ -475,6 +490,9 @@ func (w *responseWriter) WriteHeader(code int) {
 func (w *responseWriter) writeHeaderLocked(code int) {
 	if w.wroteHdr || (code >= 100 && code < 200) {
 		return // informational responses are not tunnelled
+	}
+	if code < 100 || code > 599 {
+		code = http.StatusInternalServerError // the relay drops a head without a valid status
 	}
 	hdr := make(http.Header, len(w.header))
 	for k, v := range w.header {
