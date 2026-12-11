@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"mpc/internal/registry"
 
@@ -157,6 +159,7 @@ func TestOpenAPIServersAndOps(t *testing.T) {
 		Paths map[string]map[string]struct {
 			OperationID string `json:"operationId"`
 			Summary     string `json:"summary"`
+			Description string `json:"description"`
 		} `json:"paths"`
 		Components struct {
 			SecuritySchemes map[string]map[string]string `json:"securitySchemes"`
@@ -170,8 +173,64 @@ func TestOpenAPIServersAndOps(t *testing.T) {
 	for p, ops := range doc.Paths {
 		require.Equal(t, "/api/tools/"+ops["post"].OperationID, p)
 		require.NotEmpty(t, ops["post"].Summary)
-		require.LessOrEqual(t, len(ops["post"].Summary), 300)
+		require.LessOrEqual(t, utf8.RuneCountInString(ops["post"].Summary), 300)
+		require.LessOrEqual(t, utf8.RuneCountInString(ops["post"].Description), 300)
 	}
 	require.Equal(t, "bearer", doc.Components.SecuritySchemes["bearerAuth"]["scheme"])
 	require.Len(t, doc.Security, 1)
+}
+
+func TestMCPNilArguments(t *testing.T) {
+	_, srv := newServer(t)
+	ctx := context.Background()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", DisableStandaloneSSE: true}, nil)
+	require.NoError(t, err)
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "system_info"})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+}
+
+func TestMCPBodyLimit(t *testing.T) {
+	_, srv := newServer(t)
+	big := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"x","params":{"p":"` + strings.Repeat("a", maxBody+1024) + `"}}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", big)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.GreaterOrEqual(t, resp.StatusCode, 400)
+}
+
+func TestRESTOversize413(t *testing.T) {
+	_, srv := newServer(t)
+	resp, _ := post(t, srv.URL+"/api/tools/system_info", `{"x":"`+strings.Repeat("a", maxBody+1024)+`"}`)
+	require.Equal(t, 413, resp.StatusCode)
+}
+
+func TestMCPSessionTimeoutSet(t *testing.T) {
+	require.Equal(t, 30*time.Minute, mcpOptions().SessionTimeout)
+}
+
+func TestOpenAPIOmitsEmptyServers(t *testing.T) {
+	doc := buildOpenAPI(nil, "")
+	_, has := doc["servers"]
+	require.False(t, has)
+}
+
+func TestOpenAPIDescriptionCapped(t *testing.T) {
+	doc := buildOpenAPI([]registry.ToolSpec{{Name: "t", Description: strings.Repeat("é", 500)}}, "x")
+	d := doc["paths"].(map[string]any)["/api/tools/t"].(map[string]any)["post"].(map[string]any)["description"].(string)
+	require.Equal(t, 300, utf8.RuneCountInString(d))
+	require.True(t, strings.HasSuffix(d, "…"))
+}
+
+func TestFirstSentence(t *testing.T) {
+	require.Equal(t, "Reads a file (e.g. a log) fully.", firstSentence("Reads a file (e.g. a log) fully. More text."))
+	require.Equal(t, "One.", firstSentence("One. Two."))
+	require.Equal(t, "Only one.", firstSentence("Only one."))
+	require.Equal(t, "Line one", firstSentence("Line one\nLine two"))
+	require.Len(t, []rune(firstSentence(strings.Repeat("a", 400))), 300)
 }

@@ -9,13 +9,21 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"mpc/internal/registry"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const maxBody = 10 << 20
+const (
+	maxBody        = 10 << 20
+	sessionTimeout = 30 * time.Minute
+)
+
+func mcpOptions() *mcp.StreamableHTTPOptions {
+	return &mcp.StreamableHTTPOptions{SessionTimeout: sessionTimeout}
+}
 
 // New returns the combined handler. publicBase supplies the public URL used in the OpenAPI servers entry.
 func New(reg *registry.Registry, publicBase func() string) http.Handler {
@@ -38,10 +46,10 @@ func New(reg *registry.Registry, publicBase func() string) http.Handler {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil
 		})
 	}
-	mcpH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+	mcpH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, mcpOptions())
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpH)
+	mux.Handle("/mcp", http.MaxBytesHandler(mcpH, maxBody))
 	mux.HandleFunc("/api/tools", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, http.MethodGet)

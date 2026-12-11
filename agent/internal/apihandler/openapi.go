@@ -3,28 +3,37 @@ package apihandler
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
 
 	"mpc/internal/registry"
 )
 
-// firstSentence returns the first sentence of s, capped at 300 runes.
+// capRunes cuts s to at most n runes, ending with an ellipsis when cut.
+func capRunes(s string, n int) string {
+	rs := []rune(s)
+	if len(rs) <= n {
+		return s
+	}
+	return string(rs[:n-1]) + "…"
+}
+
+// firstSentence returns the first sentence of s (ends at a newline, or at ". " followed by an
+// uppercase letter, or at a final period), capped at 300 runes.
 func firstSentence(s string) string {
 	s = strings.TrimSpace(s)
+	rs := []rune(s)
 	out := s
-	for i, r := range s {
+	for i, r := range rs {
 		if r == '\n' {
-			out = s[:i]
+			out = string(rs[:i])
 			break
 		}
-		if r == '.' && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\n') {
-			out = s[:i+1]
+		if r == '.' && (i+1 == len(rs) || (rs[i+1] == ' ' && (i+2 == len(rs) || unicode.IsUpper(rs[i+2])))) {
+			out = string(rs[:i+1])
 			break
 		}
 	}
-	if rs := []rune(out); len(rs) > 300 {
-		out = string(rs[:300])
-	}
-	return out
+	return capRunes(out, 300)
 }
 
 func buildOpenAPI(tools []registry.ToolSpec, base string) map[string]any {
@@ -38,7 +47,7 @@ func buildOpenAPI(tools []registry.ToolSpec, base string) map[string]any {
 			"post": map[string]any{
 				"operationId": t.Name,
 				"summary":     firstSentence(t.Description),
-				"description": t.Description,
+				"description": capRunes(t.Description, 300),
 				"requestBody": map[string]any{
 					"required": true,
 					"content":  map[string]any{"application/json": map[string]any{"schema": schema}},
@@ -58,16 +67,19 @@ func buildOpenAPI(tools []registry.ToolSpec, base string) map[string]any {
 			},
 		}
 	}
-	return map[string]any{
+	doc := map[string]any{
 		"openapi": "3.1.0",
 		"info":    map[string]any{"title": "Mpc", "description": "Tools exposed by a Windows PC.", "version": "0.1.0"},
-		"servers": []any{map[string]any{"url": base}},
 		"paths":   paths,
 		"components": map[string]any{"securitySchemes": map[string]any{
 			"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"},
 		}},
 		"security": []any{map[string]any{"bearerAuth": []any{}}},
 	}
+	if base != "" {
+		doc["servers"] = []any{map[string]any{"url": base}}
+	}
+	return doc
 }
 
 func errResp(desc string) map[string]any {
