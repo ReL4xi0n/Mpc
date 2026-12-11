@@ -1,0 +1,16 @@
+{
+  "name": "mpc-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "DEVICE", "class_name": "DeviceObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DeviceObject"] }],
+  "ratelimits": [
+    {
+      "name": "REGISTER_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ]
+}
