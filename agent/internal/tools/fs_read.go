@@ -53,6 +53,10 @@ func typeOf(m os.FileMode) string {
 
 // ListDir lists a directory: directories first, then by name.
 func ListDir(path string) ([]Entry, error) {
+	path, err := ExpandPath(path)
+	if err != nil {
+		return nil, err
+	}
 	des, err := os.ReadDir(path)
 	if err != nil {
 		return nil, err
@@ -78,6 +82,10 @@ func ListDir(path string) ([]Entry, error) {
 
 // FileInfo describes a file without following a final symlink.
 func FileInfo(path string) (Info, error) {
+	path, err := ExpandPath(path)
+	if err != nil {
+		return Info{}, err
+	}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return Info{}, err
@@ -110,6 +118,10 @@ func looksBinary(b []byte, atEOF bool) bool {
 // (offset 1-based, limit 0 = to the end) capped at MaxTextRead; binary files
 // are returned base64-encoded capped at MaxBinaryRead.
 func ReadFile(path string, offset, limit int) (ReadResult, error) {
+	path, err := ExpandPath(path)
+	if err != nil {
+		return ReadResult{}, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return ReadResult{}, err

@@ -122,3 +122,84 @@ func TestReadFileEncodingIndependentOfRange(t *testing.T) {
 		require.Equal(t, "base64", r.Encoding, "range %v", rg)
 	}
 }
+
+// C1: list_dir, read_file and file_info accept '~', '~\x' and '/' separators and reject relative paths.
+func TestReadToolsExpandPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.Mkdir(filepath.Join(home, "x"), 0o755))
+	f := filepath.Join(home, "x", "a.txt")
+	require.NoError(t, os.WriteFile(f, []byte("merhaba\n"), 0o644))
+
+	names := func(es []Entry) []string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Name)
+		}
+		return out
+	}
+
+	es, err := ListDir("~")
+	require.NoError(t, err)
+	require.Equal(t, []string{"x"}, names(es))
+	es, err = ListDir(`~\x`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.txt"}, names(es))
+	es, err = ListDir(filepath.ToSlash(filepath.Join(home, "x")))
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.txt"}, names(es))
+
+	r, err := ReadFile(`~\x\a.txt`, 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, "merhaba\n", r.Content)
+	r, err = ReadFile(filepath.ToSlash(f), 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, "merhaba\n", r.Content)
+
+	i, err := FileInfo("~")
+	require.NoError(t, err)
+	require.Equal(t, "dir", i.Type)
+	require.Equal(t, filepath.Clean(home), i.Path)
+	i, err = FileInfo(`~\x\a.txt`)
+	require.NoError(t, err)
+	require.Equal(t, f, i.Path)
+	i, err = FileInfo(filepath.ToSlash(f))
+	require.NoError(t, err)
+	require.Equal(t, f, i.Path)
+
+	_, err = ListDir(".")
+	require.ErrorContains(t, err, "path must be absolute")
+	_, err = ReadFile(`x\a.txt`, 0, 0)
+	require.ErrorContains(t, err, "path must be absolute")
+	_, err = FileInfo("x")
+	require.ErrorContains(t, err, "path must be absolute")
+}
+
+// M2: 2/3/4-byte runes straddling the 64 KiB bufio boundaries of a 300 KiB line stay UTF-8,
+// whole-file and line-range reads return identical text.
+func TestReadFileMultiByteAcrossReadBoundaries(t *testing.T) {
+	const unit = "ş₺😀" // 2 + 3 + 4 bytes: every alignment splits some rune at a boundary
+	big := strings.Repeat(unit, (300<<10)/len(unit))
+	for shift := 0; shift < len(unit); shift++ {
+		line := strings.Repeat("a", shift) + big
+		data := line + "\nson satır ğüşıöç\n"
+		p := filepath.Join(t.TempDir(), "uzun.txt")
+		require.NoError(t, os.WriteFile(p, []byte(data), 0o644))
+
+		r, err := ReadFile(p, 0, 0)
+		require.NoError(t, err)
+		require.Equal(t, "utf-8", r.Encoding, "shift %d", shift)
+		require.False(t, r.Truncated)
+		require.Equal(t, 2, r.TotalLines)
+		require.True(t, r.Content == data, "shift %d: whole-file content differs", shift)
+
+		r, err = ReadFile(p, 1, 1)
+		require.NoError(t, err)
+		require.Equal(t, "utf-8", r.Encoding, "shift %d", shift)
+		require.True(t, r.Content == line+"\n", "shift %d: line-range content differs", shift)
+
+		r, err = ReadFile(p, 2, 1)
+		require.NoError(t, err)
+		require.Equal(t, "son satır ğüşıöç\n", r.Content)
+	}
+}
