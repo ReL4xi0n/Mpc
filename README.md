@@ -29,6 +29,40 @@ npx wrangler dev --port 8787
 Relay `http://127.0.0.1:8787` adresinde açılır. Uygulama varsayılan olarak bu adrese bağlanır.
 Relay adresi önceliği: ortam değişkeni `MPC_RELAY_URL` > `config.json` içindeki `relay_url` > varsayılan.
 
+Yerel relay'e yalnızca bu bilgisayardan ulaşılır: geliştirme, testler ve bu PC'de çalışan AI istemcileri
+için yeterlidir. **Claude.ai, ChatGPT gibi bulut AI servisleri `127.0.0.1` adresine ulaşamaz**; onlar için
+relay'i aşağıdaki gibi yayına alın.
+
+## Relay'i yayına alma
+
+Bir Cloudflare hesabıyla:
+
+```powershell
+cd relay
+npm install
+npx wrangler login
+npx wrangler deploy
+```
+
+`wrangler deploy` relay'in adresini yazar, örneğin `https://mpc-relay.<hesabınız>.workers.dev`.
+Uygulamayı bu adrese yönlendirin:
+
+- Ortam değişkeniyle (kalıcı, kullanıcı düzeyinde; sonra uygulamayı yeniden başlatın):
+  `setx MPC_RELAY_URL https://mpc-relay.<hesabınız>.workers.dev`
+- veya uygulama kapalıyken `%APPDATA%\Mpc\config.json` içindeki `relay_url` alanına yazarak.
+
+Uygulama, kayıtlı olduğu relay'den farklı bir relay'e yönlendirildiğinde ya da relay cihazı tanımadığında
+(ör. relay verisi silindiğinde) **kendiliğinden yeniden kaydolur.** Bu durumda adres ve key değişir; kontrol
+sayfası bunu bildirir. AI uygulamalarınızdaki adresi ve key'i yenileriyle güncelleyin.
+
+Relay adresi `https` olmalıdır. `http` yalnızca bu bilgisayardaki bir relay için (`127.0.0.1`, `::1`,
+`localhost`) kabul edilir; aksi hâlde uygulama "Relay adresi https olmalı" hatasıyla açılmaz. Böylece
+uygulamanın relay'e bağlanırken kullandığı gizli değer ağda açık metin olarak dolaşmaz.
+
+API key, `/k/<api_key>/...` biçimindeki adreslerde URL'nin parçasıdır. Bu yüzden Cloudflare'de bu Worker
+için istek günlükleri (Workers Logs / Observability, Logpush vb.) **kapalı kalmalıdır.** `wrangler.jsonc`
+bunu `"observability": { "enabled": false }` ile açıkça kapatır; panelden yeniden açmayın.
+
 ## Uygulamayı derleme ve çalıştırma
 
 ```powershell
@@ -40,8 +74,14 @@ agent\dist\mpc.exe
 sizin yapabildiğiniz her şeyi yapabilecek" bilgilendirmesini onaylayınca uygulama relay'e kaydolur
 ve bağlanır. Sayfada ve tepsi menüsünde adresi/key'i kopyalayabilir, duraklatabilir, key'i yenileyebilir
 ve işlem günlüğünü görebilirsiniz. Ayarlar `%APPDATA%\Mpc` altında tutulur; gizli değerler Windows DPAPI ile şifrelenir.
+Ayar dosyası okunamazsa (ör. Windows parolası sıfırlandıktan sonra DPAPI çözemezse) uygulama dosyayı
+`config.json.bad-<tarih-saat>` adıyla kenara alır, bunu bildirir ve ilk kurulumdaki gibi yeniden kaydolur.
 
 ## Bir AI'a bağlama
+
+Claude.ai, ChatGPT ve GPT Actions bulutta çalışır; adresin yayındaki bir relay'i göstermesi gerekir
+(bkz. "Relay'i yayına alma"). Yerel relay adresi (`http://127.0.0.1:8787/...`) yalnızca bu PC'de çalışan
+istemcilerle kullanılabilir.
 
 **MCP (Claude.ai, ChatGPT özel connector'ları, Cursor vb.):** Kontrol sayfasındaki **MCP adresini**
 connector eklerken adres olarak girin. Bu adres gizli adres biçimindedir ve key adrese gömülüdür:
@@ -55,9 +95,11 @@ Adresi kimseyle paylaşmayın; key'i içerir.
 
 **REST / OpenAPI (GPT Actions ve adres + key ile API çağırabilen AI'lar):**
 
-- OpenAPI şeması (uygulamanın gösterdiği gizli adres biçimi): `https://<relay>/k/<api_key>/openapi.json`.
-  Alternatif olarak GPT Actions'ta Bearer kimlik doğrulaması kullanılacaksa `https://<relay>/d/<device_id>/openapi.json` ve
-  `Authorization: Bearer <api_key>` biçimi de kullanılabilir.
+- OpenAPI şeması: kontrol sayfasındaki **OpenAPI adresi** (`https://<relay>/k/<api_key>/openapi.json`)
+  şemayı içe aktarmak içindir (ör. GPT Actions'ta "URL'den içe aktar"). Şemadaki sunucu adresi
+  `https://<relay>/d/<device_id>` biçimindedir ve **Bearer kimlik doğrulaması ister**: GPT Actions'ta
+  kimlik doğrulamayı **API Key → Bearer** olarak ayarlayıp key'i girin; yoksa çağrılar `401` döner.
+  Şema `https://<relay>/d/<device_id>/openapi.json` adresinden `Authorization: Bearer <api_key>` ile de alınabilir.
 - Araç çağrısı: `POST https://<relay>/d/<device_id>/api/tools/<araç_adı>` ve
   `Authorization: Bearer <api_key>` header'ı, gövde JSON argümanlardır.
 - Duraklatılmışsa `423`, PC çevrimdışıysa `503 device_offline` döner.
@@ -88,7 +130,8 @@ Tasarım kararı: **tam erişim, işlem başına onay yok.** Kullanıcıya gör�
 - `device_secret` ve `api_key` ayrıdır: AI'a verilen key ile uygulamanın relay bağlantısı ele geçirilemez.
 - **Duraklat** düğmesi: tüm istekler anında reddedilir.
 - Yerel işlem günlüğü: AI'ın her yaptığı görülebilir.
-- Relay yalnızca TLS; içerik saklamaz; sadece key hash'lerini tutar.
+- Uygulama relay'e yalnızca HTTPS ile bağlanır (bu bilgisayardaki yerel test relay'i hariç). Relay içerik
+  saklamaz, sadece key hash'lerini tutar; platform istek günlükleri kapalıdır (key `/k/` adreslerinde geçer).
 
 Kabul edilen riskler:
 
