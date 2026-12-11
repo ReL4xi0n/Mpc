@@ -35,6 +35,8 @@ dialog::backdrop{background:rgba(0,0,0,.5);overflow:hidden;overscroll-behavior:c
 dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
 [hidden]{display:none!important}
 .err{color:var(--bad)}
+.notice{background:var(--card);border:1px solid var(--bad);border-radius:.6rem;padding:.75rem 1rem;margin-bottom:1rem}
+dialog h2{font-size:1.15rem}
 </style>
 </head>
 <body data-token="{{.Token}}">
@@ -43,11 +45,12 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
 
 <section id="consent" hidden aria-labelledby="consent-h">
 <h2 id="consent-h">Önemli uyarı</h2>
-<p>Bu uygulamayı açtığınızda, adresi ve anahtarı verdiğiniz AI bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir: dosyaları okuyabilir, değiştirebilir, silebilir ve komut çalıştırabilir.</p>
+<p>Bu uygulamayı açtığınızda, adresi ve anahtarı verdiğiniz AI bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir: dosyaları okuyabilir, değiştirebilir, silebilir ve komut çalıştırabilir. Adres ve anahtar başkasının eline geçerse o kişi de aynı erişime sahip olur; anahtarı paylaşmayın, gerekirse yenileyin. AI'ın okuduğu bir dosya veya web sayfası onu zararlı bir işleme yönlendirebilir; işlem günlüğünü izleyin ve gerektiğinde duraklatın.</p>
 <button type="button" class="primary" id="accept">Anladım, devam et</button>
 </section>
 
 <div id="app" hidden>
+<p class="notice" id="notice" role="alert" hidden></p>
 <section aria-labelledby="st-h">
 <h2 id="st-h">Durum</h2>
 <p class="row"><span class="status" id="status" data-s="">…</span>
@@ -77,7 +80,7 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
 </div>
 
 <dialog id="rotdlg" aria-labelledby="rot-h">
-<h1 id="rot-h" style="font-size:1.15rem">Anahtar yenilensin mi?</h1>
+<h2 id="rot-h">Anahtar yenilensin mi?</h2>
 <p>Eski anahtar hemen geçersiz olur. Bağlı AI hizmetlerini yeni anahtarla yeniden ayarlamanız gerekir.</p>
 <form method="dialog">
 <button value="cancel" autofocus>Vazgeç</button>
@@ -90,7 +93,7 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
 (() => {
   const token = document.body.dataset.token;
   const $ = (id) => document.getElementById(id);
-  const labels = {connecting:'Bağlanıyor…',connected:'Bağlı',offline:'Çevrimdışı',replaced:'Başka yerde açıldı',paused:'Duraklatıldı'};
+  const labels = {connecting:'Bağlanıyor…',connected:'Bağlı',offline:'Çevrimdışı',replaced:'Başka yerde açıldı',unauthorized:'Bağlanıyor…',paused:'Duraklatıldı'};
   let paused = false;
 
   const post = async (name) => {
@@ -113,6 +116,9 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
     $('key').value = s.APIKey || '';
     $('hdr').value = s.HeaderBaseURL || '';
     $('oas').value = s.OpenAPIURL || '';
+    const n = $('notice');
+    if (n.textContent !== (s.Notice || '')) n.textContent = s.Notice || '';
+    n.hidden = !s.Notice;
   }
   async function refresh() {
     try {
@@ -151,6 +157,8 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
     $('empty').hidden = true;
   }
   const es = new EventSource('/api/activity');
+  // the server replays recent entries on every (re)connect: start the list over
+  es.onopen = () => { log.replaceChildren(); $('empty').hidden = false; };
   es.onmessage = (m) => { try { add(JSON.parse(m.data)); } catch (_) {} };
 
   refresh();

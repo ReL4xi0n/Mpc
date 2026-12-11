@@ -30,7 +30,7 @@ func start(t *testing.T, accepted bool) *fixture {
 	paused := &atomic.Int32{}
 	a := Actions{
 		State: func() State {
-			return State{Status: "connected", Accepted: accepted, MCPURL: "https://r/k/KEY/mcp", APIKey: "KEY"}
+			return State{Status: "connected", Accepted: accepted, MCPURL: "https://r/k/KEY/mcp", APIKey: "KEY", Notice: "Kayıt yenilendi."}
 		},
 		Accept:    func() error { return nil },
 		Pause:     func() { paused.Add(1) },
@@ -90,6 +90,7 @@ func TestStateWithToken(t *testing.T) {
 	var m map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&m))
 	require.Equal(t, "https://r/k/KEY/mcp", m["MCPURL"])
+	require.Equal(t, "Kayıt yenilendi.", m["Notice"])
 	// cookie works for GET
 	resp = do(t, "GET", f.base+"/api/state", "localhost:"+strings.Split(f.base, ":")[2], map[string]string{"Cookie": "mpc_t=" + f.token})
 	require.Equal(t, 200, resp.StatusCode)
@@ -120,6 +121,12 @@ func TestPageSetsCookieAndHeaders(t *testing.T) {
 	}
 	require.Contains(t, body.String(), `data-token="`+f.token+`"`)
 	require.Contains(t, body.String(), "Anladım, devam et")
+	// M4: the risks are explained at first launch, after the original sentence
+	require.Contains(t, body.String(), "silebilir ve komut çalıştırabilir. Adres ve anahtar başkasının eline geçerse o kişi de aynı erişime sahip olur; anahtarı paylaşmayın, gerekirse yenileyin. AI'ın okuduğu bir dosya veya web sayfası onu zararlı bir işleme yönlendirebilir; işlem günlüğünü izleyin ve gerektiğinde duraklatın.</p>")
+	// M5: the CSP allows only the nonce'd <style>, so no inline style attributes; one h1
+	require.NotContains(t, body.String(), "style=")
+	require.Equal(t, 1, strings.Count(body.String(), "<h1"))
+	require.Contains(t, body.String(), "es.onopen")
 }
 
 func TestPauseCallsAction(t *testing.T) {
