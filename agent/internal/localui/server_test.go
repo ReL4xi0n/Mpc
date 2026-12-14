@@ -239,4 +239,9 @@ func TestPageHasRelaySetup(t *testing.T) {
 	require.Contains(t, body.String(), `id="relayform"`)
 	require.Contains(t, body.String(), `type="url"`)
 	require.Contains(t, body.String(), "kendi relay")
+	// where to find the address: deploy output, Cloudflare dashboard, and how to check it
+	require.Contains(t, body.String(), `id="relayhelp"`)
+	require.Contains(t, body.String(), "npx wrangler deploy")
+	require.Contains(t, body.String(), "Workers &amp; Pages")
+	require.Contains(t, body.String(), `aria-describedby="relayhelp"`)
 }
