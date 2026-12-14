@@ -26,6 +26,8 @@ konular. Hiçbiri mevcut işlevi bozmuyor; çoğu yayın öncesi cilalama.
   sonradan değiştirmek için `config.json` veya `MPC_RELAY_URL` gerekiyor.
 - Yeniden kayıt bildirimi yalnızca bellekte; tepside görünmüyor, yeniden
   başlatınca kayboluyor.
+- Uygulama penceresinde (WebView2) sağ tık menüsü kapalı; yapıştırma yalnızca
+  Ctrl+V ile. Pencere boyutu/konumu hatırlanmıyor.
 - Tepsi hataları sessiz (kopyalama, anahtar yenileme, otomatik başlatma).
 - İkinci kez `mpc.exe` açılınca sessizce kapanıyor; kontrol panelini açmalı.
 - İlk açılışta onay beklerken durum "Bağlanıyor…" görünüyor.

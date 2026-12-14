@@ -144,10 +144,10 @@ Uç noktalar:
 - İşlem günlüğü: `%APPDATA%\Mpc\logs\` altında JSONL; her araç çağrısı
   (zaman, araç, yol/komut, sonuç durumu). İçerik değil, özet.
 - **Günlük ekranı:** "İşlem günlüğünü aç", uygulamanın yalnızca
-  `127.0.0.1`'de sunduğu küçük bir yerel web sayfasını varsayılan tarayıcıda
+  `127.0.0.1`'de sunduğu küçük bir yerel web sayfasını uygulamanın kendi
+  penceresinde (WebView2, CGO'suz `go-webview2`; WebView2 yoksa varsayılan tarayıcıda)
   açar: okunaklı, canlı güncellenen işlem listesi + durum + adres/key
-  kopyalama. (CGO'suz pencere kütüphanesi gerektirmez; teknik olmayan
-  kullanıcı için okunur.) Tepsi simgesi durumu renkle gösterir
+  kopyalama; teknik olmayan kullanıcı için okunur. Tepsi simgesi durumu renkle gösterir
   (bağlı / çevrimdışı / duraklatıldı).
 
 ### 4.3 AI'a sunulan arayüzler

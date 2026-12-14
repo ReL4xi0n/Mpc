@@ -67,7 +67,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 agent\dist\mpc.exe
 ```
 
-İlk açılışta yerel bir kontrol sayfası (yalnızca `127.0.0.1`) tarayıcıda açılır. "AI bu PC'de
+İlk açılışta uygulamanın kendi penceresinde kontrol sayfası açılır (Windows 10/11'de hazır gelen
+WebView2 ile; yoksa varsayılan tarayıcıda). Sayfa yalnızca `127.0.0.1` üzerinden sunulur. "AI bu PC'de
 sizin yapabildiğiniz her şeyi yapabilecek" bilgilendirmesini onaylayın, ardından relay adresinizi girin;
 uygulama relay'e kaydolur ve bağlanır. Relay adresi girilene kadar tepsi "Kurulum bekleniyor" gösterir. Sayfada ve tepsi menüsünde adresi/key'i kopyalayabilir, duraklatabilir, key'i yenileyebilir
 ve işlem günlüğünü görebilirsiniz. Ayarlar `%APPDATA%\Mpc` altında tutulur; gizli değerler Windows DPAPI ile şifrelenir.

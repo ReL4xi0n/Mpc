@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,6 +33,7 @@ import (
 	"mpc/internal/relayclient"
 	"mpc/internal/tray"
 	"mpc/internal/tunnel"
+	"mpc/internal/window"
 )
 
 const (
@@ -136,7 +138,7 @@ func (a *app) menu() tray.Menu {
 			u := a.uiURL
 			a.mu.Unlock()
 			if u != "" {
-				openBrowser(u)
+				a.openPanel(u)
 			}
 		},
 		RotateKey: a.rotateKey,
@@ -267,7 +269,7 @@ func (a *app) start() {
 	}
 
 	if !cfg.Accepted || relayURL == "" {
-		openBrowser(uiURL)
+		a.openPanel(uiURL)
 	}
 	for _, ch := range []chan struct{}{a.accepted, a.relaySet} {
 		select {
@@ -492,6 +494,7 @@ func (a *app) rotateKey() error {
 func (a *app) shutdown() {
 	a.shutdownOnce.Do(func() {
 		a.cancel()
+		window.Close()
 		a.mu.Lock()
 		stop, done := a.stopUI, a.tunDone
 		a.mu.Unlock()
@@ -518,6 +521,26 @@ func (a *app) fail(msg string) {
 }
 
 func headless() bool { return os.Getenv("MPC_NO_BROWSER") == "1" }
+
+// openPanel shows the control page in the app's own window, or in the default browser when
+// the WebView2 runtime is missing or the window cannot be created.
+func (a *app) openPanel(u string) {
+	if headless() {
+		return
+	}
+	err := window.Open(window.Options{
+		URL:     u,
+		DataDir: filepath.Join(a.dir, "webview"),
+		Title:   "Mpc",
+		Icon:    tray.ICO(windowIconColor),
+	})
+	if err != nil {
+		openBrowser(u)
+	}
+}
+
+// windowIconColor is the window/taskbar icon colour (the control page's accent blue).
+var windowIconColor = color.RGBA{R: 0x1f, G: 0x5f, B: 0xbf, A: 0xff}
 
 // openBrowser opens u in the default browser via ShellExecute (no console window).
 func openBrowser(u string) {
