@@ -5,7 +5,8 @@
 //
 //	MPC_NO_BROWSER=1       never open the browser (and never show a message box)
 //	MPC_UI_URL_FILE=<path> write the local control page URL to <path> once it is up
-//	MPC_RELAY_URL=<url>    relay to use (see config.ResolveRelayURL)
+//	MPC_RELAY_URL=<url>    relay to use (see config.ResolveRelayURL); without it and without a
+//	                       relay_url in config.json the control page asks for the user's own relay
 package main
 
 import (
@@ -75,12 +76,16 @@ type app struct {
 	changed      chan struct{} // tray refresh signal (buffered 1)
 	accepted     chan struct{} // closed once the user accepted
 	acceptOnce   sync.Once
+	relaySet     chan struct{} // closed once a relay URL is known
+	relayOnce    sync.Once
+	relayMu      sync.Mutex // one relay check-and-save at a time
 	rotateMu     sync.Mutex // one key rotation at a time
 	shutdownOnce sync.Once
 
 	mu         sync.Mutex // guards the fields below
 	cfg        config.Config
-	relayURL   string
+	relayURL   string // "" until the user enters their relay (needsRelay)
+	needsRelay bool   // no relay configured: the control page asks for one
 	configLost bool   // config.json was unreadable and moved aside at startup
 	notice     string // shown on the control page
 	tun        *tunnel.Client
@@ -112,6 +117,7 @@ func newApp() (*app, error) {
 		cancel:   cancel,
 		changed:  make(chan struct{}, 1),
 		accepted: make(chan struct{}),
+		relaySet: make(chan struct{}),
 	}, nil
 }
 
@@ -156,14 +162,18 @@ func (a *app) notify() {
 	}
 }
 
-// status: paused overrides the tunnel; before the tunnel exists the app is "connecting".
+// status: "setup" until a relay is configured; paused overrides the tunnel; before the tunnel
+// exists the app is "connecting".
 func (a *app) status() string {
+	a.mu.Lock()
+	t, setup := a.tun, a.needsRelay
+	a.mu.Unlock()
+	if setup {
+		return "setup"
+	}
 	if a.reg.Paused() {
 		return "paused"
 	}
-	a.mu.Lock()
-	t := a.tun
-	a.mu.Unlock()
 	if t == nil {
 		return string(tunnel.StatusConnecting)
 	}
@@ -176,6 +186,8 @@ func (a *app) uiState() localui.State {
 	defer a.mu.Unlock()
 	st.Accepted = a.cfg.Accepted
 	st.Notice = a.notice
+	st.NeedsRelay = a.needsRelay
+	st.RelayURL = a.relayURL
 	base := strings.TrimRight(a.relayURL, "/")
 	if a.cfg.DeviceID != "" {
 		st.HeaderBaseURL = base + "/d/" + a.cfg.DeviceID
@@ -189,7 +201,7 @@ func (a *app) uiState() localui.State {
 }
 
 // start runs the startup flow on its own goroutine while the tray is already visible:
-// load config → local UI → consent → registration → tunnel.
+// load config → local UI → consent → relay URL (if none yet) → registration → tunnel.
 func (a *app) start() {
 	cfg, _, err := config.Load(a.dir)
 	lost := false
@@ -205,17 +217,23 @@ func (a *app) start() {
 		cfg, lost = config.Config{}, true
 	}
 	relayURL := config.ResolveRelayURL(cfg)
-	if err := config.CheckRelayURL(relayURL); err != nil {
-		a.fail(err.Error())
-		return
+	if relayURL != "" {
+		if err := config.CheckRelayURL(relayURL); err != nil {
+			a.fail(err.Error())
+			return
+		}
 	}
 	a.mu.Lock()
 	a.cfg = cfg
 	a.relayURL = relayURL
+	a.needsRelay = relayURL == ""
 	a.configLost = lost
 	a.mu.Unlock()
 	if cfg.Accepted {
 		a.acceptOnce.Do(func() { close(a.accepted) })
+	}
+	if relayURL != "" {
+		a.relayOnce.Do(func() { close(a.relaySet) })
 	}
 
 	uiURL, stopUI, err := localui.Start(a.log, localui.Actions{
@@ -230,6 +248,7 @@ func (a *app) start() {
 			a.notify()
 		},
 		RotateKey: a.rotateKey,
+		SetRelay:  a.setRelay,
 	})
 	if err != nil {
 		a.fail("Kontrol paneli başlatılamadı: " + err.Error())
@@ -247,10 +266,12 @@ func (a *app) start() {
 		_ = os.WriteFile(p, []byte(uiURL), 0o600)
 	}
 
-	if !cfg.Accepted {
+	if !cfg.Accepted || relayURL == "" {
 		openBrowser(uiURL)
+	}
+	for _, ch := range []chan struct{}{a.accepted, a.relaySet} {
 		select {
-		case <-a.accepted:
+		case <-ch:
 		case <-a.ctx.Done():
 			return
 		}
@@ -390,6 +411,43 @@ func (a *app) accept() error {
 	}
 	a.mu.Unlock()
 	a.acceptOnce.Do(func() { close(a.accepted) })
+	a.notify()
+	return nil
+}
+
+// setRelay checks that raw is an https URL of an Mpc relay, saves it and lets the startup flow
+// go on. Only used while no relay is configured. Its errors are Turkish: the page shows them.
+func (a *app) setRelay(raw string) error {
+	a.relayMu.Lock()
+	defer a.relayMu.Unlock()
+	a.mu.Lock()
+	setup := a.needsRelay
+	a.mu.Unlock()
+	if !setup {
+		return errors.New("Relay adresi zaten ayarlı.")
+	}
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if err := config.CheckRelayURL(u); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	if err := relayclient.Probe(ctx, u); err != nil {
+		if errors.Is(err, relayclient.ErrNotRelay) {
+			return errors.New("Bu adreste bir Mpc relay bulunamadı. Adresi kontrol edin.")
+		}
+		return errors.New("Relay'e ulaşılamadı. Adresi ve internet bağlantınızı kontrol edin.")
+	}
+	a.mu.Lock()
+	c := a.cfg
+	c.RelayURL = u
+	if err := config.Save(a.dir, c); err != nil {
+		a.mu.Unlock()
+		return fmt.Errorf("ayarlar kaydedilemedi: %w", err)
+	}
+	a.cfg, a.relayURL, a.needsRelay = c, u, false
+	a.mu.Unlock()
+	a.relayOnce.Do(func() { close(a.relaySet) })
 	a.notify()
 	return nil
 }

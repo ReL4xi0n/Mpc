@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-const defaultRelayURL = "http://127.0.0.1:8787"
 
 // Config holds in-memory (plaintext) settings and credentials.
 type Config struct {
@@ -157,15 +156,13 @@ func Save(dir string, c Config) error {
 	return nil
 }
 
-// ResolveRelayURL: env MPC_RELAY_URL > c.RelayURL > default.
+// ResolveRelayURL: env MPC_RELAY_URL > c.RelayURL > "". There is no built-in relay: every
+// user deploys their own, so "" means the user still has to enter one on the control page.
 func ResolveRelayURL(c Config) string {
 	if v := os.Getenv("MPC_RELAY_URL"); v != "" {
 		return v
 	}
-	if c.RelayURL != "" {
-		return c.RelayURL
-	}
-	return defaultRelayURL
+	return c.RelayURL
 }
 
 // MoveAside renames dir\config.json to config.json.bad-<YYYYMMDD-HHMMSS> (local time of now)

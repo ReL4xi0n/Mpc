@@ -37,6 +37,7 @@ dialog form{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}
 .err{color:var(--bad)}
 .notice{background:var(--card);border:1px solid var(--bad);border-radius:.6rem;padding:.75rem 1rem;margin-bottom:1rem}
 dialog h2{font-size:1.15rem}
+.field input[aria-invalid=true]{border-color:var(--bad)}
 </style>
 </head>
 <body data-token="{{.Token}}">
@@ -47,6 +48,17 @@ dialog h2{font-size:1.15rem}
 <h2 id="consent-h">Önemli uyarı</h2>
 <p>Bu uygulamayı açtığınızda, adresi ve anahtarı verdiğiniz AI bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir: dosyaları okuyabilir, değiştirebilir, silebilir ve komut çalıştırabilir. Adres ve anahtar başkasının eline geçerse o kişi de aynı erişime sahip olur; anahtarı paylaşmayın, gerekirse yenileyin. AI'ın okuduğu bir dosya veya web sayfası onu zararlı bir işleme yönlendirebilir; işlem günlüğünü izleyin ve gerektiğinde duraklatın.</p>
 <button type="button" class="primary" id="accept">Anladım, devam et</button>
+</section>
+
+<section id="relay" hidden aria-labelledby="relay-h">
+<h2 id="relay-h">Relay adresiniz</h2>
+<p>Mpc ortak bir sunucu kullanmaz: bu sistemi kullanan herkes kendi relay sunucusunu kurar. Relay'i kendi Cloudflare hesabınızda yayına alın (README'deki "Relay'i yayına alma" adımları) ve size verilen https adresini aşağıya yapıştırın.</p>
+<form id="relayform" method="post" aria-labelledby="relay-h">
+<label for="relayurl">Relay adresi</label>
+<div class="field"><input id="relayurl" name="url" type="url" required inputmode="url" autocomplete="url" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-invalid="false" placeholder="https://mpc-relay.hesabiniz.workers.dev">
+<button type="submit" class="primary" id="relaysave">Kaydet ve bağlan</button></div>
+<p id="relaymsg" role="status" class="hint"></p>
+</form>
 </section>
 
 <div id="app" hidden>
@@ -68,6 +80,7 @@ dialog h2{font-size:1.15rem}
 <label for="oas">OpenAPI adresi</label>
 <div class="field"><input id="oas" readonly><button type="button" data-copy="oas">Kopyala</button></div>
 <p class="hint">Bu anahtar bilgisayarınıza tam erişim verir. Kimseyle paylaşmayın.</p>
+<p class="hint">Relay: <span id="relayshow"></span></p>
 <p class="row"><button type="button" class="danger" id="rotate">Anahtarı yenile</button>
 <span id="msg" role="status" class="hint"></span></p>
 </section>
@@ -93,7 +106,7 @@ dialog h2{font-size:1.15rem}
 (() => {
   const token = document.body.dataset.token;
   const $ = (id) => document.getElementById(id);
-  const labels = {connecting:'Bağlanıyor…',connected:'Bağlı',offline:'Çevrimdışı',replaced:'Başka yerde açıldı',unauthorized:'Bağlanıyor…',paused:'Duraklatıldı'};
+  const labels = {setup:'Kurulum bekleniyor',connecting:'Bağlanıyor…',connected:'Bağlı',offline:'Çevrimdışı',replaced:'Başka yerde açıldı',unauthorized:'Bağlanıyor…',paused:'Duraklatıldı'};
   let paused = false;
 
   const post = async (name) => {
@@ -106,7 +119,9 @@ dialog h2{font-size:1.15rem}
 
   function render(s) {
     $('consent').hidden = s.Accepted;
-    $('app').hidden = !s.Accepted;
+    $('relay').hidden = !s.Accepted || !s.NeedsRelay;
+    $('app').hidden = !s.Accepted || !!s.NeedsRelay;
+    $('relayshow').textContent = s.RelayURL || '';
     const st = $('status');
     st.textContent = labels[s.Status] || s.Status;
     st.dataset.s = s.Status;
@@ -131,6 +146,34 @@ dialog h2{font-size:1.15rem}
   }
 
   $('accept').addEventListener('click', () => act('accept'));
+
+  // relay setup: the relay is checked by the app; its error is shown in one polite status
+  // region, linked to the field only while the field is marked invalid
+  const rf = $('relayform'), ri = $('relayurl'), rm = $('relaymsg');
+  const relayMsg = (text, bad) => {
+    rm.textContent = text; rm.className = bad ? 'err' : 'hint';
+    ri.setAttribute('aria-invalid', bad ? 'true' : 'false');
+    if (bad) ri.setAttribute('aria-describedby', 'relaymsg'); else ri.removeAttribute('aria-describedby');
+  };
+  rf.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('relaysave');
+    btn.disabled = true;
+    relayMsg('Relay kontrol ediliyor…', false);
+    try {
+      const r = await fetch('/api/relay', {method:'POST', headers:{'X-Mpc-Token': token, 'Content-Type': 'application/json'}, body: JSON.stringify({url: ri.value.trim()})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      relayMsg('', false);
+      render(j);
+    } catch (e) {
+      relayMsg(e.message, true);
+      ri.focus();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  ri.addEventListener('input', () => { if (ri.getAttribute('aria-invalid') === 'true') relayMsg('', false); });
   $('toggle').addEventListener('click', () => act(paused ? 'resume' : 'pause'));
   document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($(b.dataset.copy).value); say('Kopyalandı.'); }

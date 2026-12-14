@@ -3,6 +3,7 @@ package localui
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,6 +21,7 @@ type fixture struct {
 	token  string
 	log    *activity.Log
 	paused *atomic.Int32
+	relay  *atomic.Value
 	stop   func()
 }
 
@@ -28,6 +30,8 @@ func start(t *testing.T, accepted bool) *fixture {
 	log, err := activity.Open(t.TempDir())
 	require.NoError(t, err)
 	paused := &atomic.Int32{}
+	relay := &atomic.Value{}
+	relay.Store("")
 	a := Actions{
 		State: func() State {
 			return State{Status: "connected", Accepted: accepted, MCPURL: "https://r/k/KEY/mcp", APIKey: "KEY", Notice: "Kayıt yenilendi."}
@@ -36,6 +40,13 @@ func start(t *testing.T, accepted bool) *fixture {
 		Pause:     func() { paused.Add(1) },
 		Resume:    func() {},
 		RotateKey: func() error { return nil },
+		SetRelay: func(u string) error {
+			if u == "https://bad.example.com" {
+				return errors.New("Bu adreste bir Mpc relay bulunamadı.")
+			}
+			relay.Store(u)
+			return nil
+		},
 	}
 	raw, stop, err := Start(log, a)
 	require.NoError(t, err)
@@ -45,7 +56,7 @@ func start(t *testing.T, accepted bool) *fixture {
 	require.Equal(t, "127.0.0.1", u.Hostname())
 	tok := u.Query().Get("t")
 	require.Regexp(t, `^[0-9a-f]{32}$`, tok)
-	return &fixture{base: "http://" + u.Host, token: tok, log: log, paused: paused, stop: stop}
+	return &fixture{base: "http://" + u.Host, token: tok, log: log, paused: paused, relay: relay, stop: stop}
 }
 
 func do(t *testing.T, method, url, host string, hdr map[string]string) *http.Response {
@@ -181,4 +192,51 @@ func TestStopClosesServer(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stop blocked on open SSE stream")
 	}
+}
+
+func postJSON(t *testing.T, url, token, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest("POST", url, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("X-Mpc-Token", token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestSetRelay(t *testing.T) {
+	f := start(t, true)
+	resp := postJSON(t, f.base+"/api/relay", f.token, `{"url":"https://relay.example.com"}`)
+	require.Equal(t, 200, resp.StatusCode)
+	require.Equal(t, "https://relay.example.com", f.relay.Load())
+
+	// the action's (Turkish) error goes back to the page as a 400
+	resp = postJSON(t, f.base+"/api/relay", f.token, `{"url":"https://bad.example.com"}`)
+	require.Equal(t, 400, resp.StatusCode)
+	var e map[string]string
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&e))
+	require.Equal(t, "Bu adreste bir Mpc relay bulunamadı.", e["error"])
+
+	require.Equal(t, 400, postJSON(t, f.base+"/api/relay", f.token, `not json`).StatusCode)
+	require.Equal(t, 400, postJSON(t, f.base+"/api/relay", f.token, `{"url":"https://x/`+strings.Repeat("a", 9000)+`"}`).StatusCode)
+	require.Equal(t, 403, postJSON(t, f.base+"/api/relay", "", `{"url":"https://relay.example.com"}`).StatusCode)
+	require.Equal(t, 405, do(t, "GET", f.base+"/api/relay", "", map[string]string{"X-Mpc-Token": f.token}).StatusCode)
+}
+
+func TestPageHasRelaySetup(t *testing.T) {
+	f := start(t, true)
+	resp := do(t, "GET", f.base+"/?t="+f.token, "", nil)
+	require.Equal(t, 200, resp.StatusCode)
+	sc := bufio.NewScanner(resp.Body)
+	var body strings.Builder
+	for sc.Scan() {
+		body.WriteString(sc.Text())
+	}
+	require.Contains(t, body.String(), `id="relayform"`)
+	require.Contains(t, body.String(), `type="url"`)
+	require.Contains(t, body.String(), "kendi relay")
 }

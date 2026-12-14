@@ -2,7 +2,7 @@ package tray
 
 import "image/color"
 
-// statusLabel maps an app status (connecting|connected|offline|replaced|unauthorized|paused) to
+// statusLabel maps an app status (setup|connecting|connected|offline|replaced|unauthorized|paused) to
 // the menu text. "unauthorized" means the app is registering again, so it reads as connecting.
 func statusLabel(status string) string {
 	switch status {
@@ -12,6 +12,8 @@ func statusLabel(status string) string {
 		return "Çevrimdışı"
 	case "paused":
 		return "Duraklatıldı"
+	case "setup":
+		return "Kurulum bekleniyor"
 	case "replaced":
 		return "Başka yerde açıldı"
 	case "unauthorized":

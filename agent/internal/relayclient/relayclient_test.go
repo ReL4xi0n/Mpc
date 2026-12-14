@@ -82,3 +82,30 @@ func TestRegisterErrors(t *testing.T) {
 	_, _, _, err = Register(context.Background(), bad.URL)
 	require.Error(t, err)
 }
+
+func TestProbe(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte("Mpc relay"))
+	}))
+	defer ok.Close()
+	require.NoError(t, Probe(context.Background(), ok.URL+"/"))
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>some other site</html>"))
+	}))
+	defer other.Close()
+	require.ErrorIs(t, Probe(context.Background(), other.URL), ErrNotRelay)
+
+	missing := httptest.NewServer(http.NotFoundHandler())
+	defer missing.Close()
+	require.ErrorIs(t, Probe(context.Background(), missing.URL), ErrNotRelay)
+
+	missing.Close()
+	err := Probe(context.Background(), missing.URL)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotRelay) // unreachable is a different problem than "not a relay"
+}

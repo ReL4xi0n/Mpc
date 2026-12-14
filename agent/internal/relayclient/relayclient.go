@@ -17,6 +17,12 @@ import (
 // ErrUnauthorized is returned when the relay rejects the device secret.
 var ErrUnauthorized = errors.New("relay: unauthorized (device secret rejected)")
 
+// ErrNotRelay is returned by Probe when the server answers but is not an Mpc relay.
+var ErrNotRelay = errors.New("relay: not an Mpc relay")
+
+// relayBanner is what the relay's GET / returns (relay/src/index.ts).
+const relayBanner = "Mpc relay"
+
 var (
 	reDeviceID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 	reSecret   = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -54,6 +60,28 @@ func RotateKey(ctx context.Context, relayURL, deviceID, secret string) (string, 
 		return "", errors.New("relay: malformed rotate-key response")
 	}
 	return out.APIKey, nil
+}
+
+// Probe checks that relayURL points at an Mpc relay before it is saved: a typo or another
+// site gives ErrNotRelay, an unreachable host a network error.
+func Probe(ctx context.Context, relayURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base(relayURL)+"/", nil)
+	if err != nil {
+		return fmt.Errorf("relay: %w", err)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("relay: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	if err != nil {
+		return fmt.Errorf("relay: reading response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != relayBanner {
+		return ErrNotRelay
+	}
+	return nil
 }
 
 func base(relayURL string) string { return strings.TrimRight(relayURL, "/") }

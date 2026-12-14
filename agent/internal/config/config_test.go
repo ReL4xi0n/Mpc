@@ -62,7 +62,8 @@ func TestLoadCorrupt(t *testing.T) {
 
 func TestResolveRelayURLPrecedence(t *testing.T) {
 	t.Setenv("MPC_RELAY_URL", "")
-	require.Equal(t, "http://127.0.0.1:8787", ResolveRelayURL(Config{}))
+	// no built-in relay: every user deploys their own, so nothing configured means ""
+	require.Equal(t, "", ResolveRelayURL(Config{}))
 	require.Equal(t, "https://cfg", ResolveRelayURL(Config{RelayURL: "https://cfg"}))
 	t.Setenv("MPC_RELAY_URL", "https://env")
 	require.Equal(t, "https://env", ResolveRelayURL(Config{RelayURL: "https://cfg"}))

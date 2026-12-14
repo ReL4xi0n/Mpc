@@ -23,11 +23,14 @@ var pageSrc string
 
 var pageTmpl = template.Must(template.New("page").Parse(pageSrc))
 
-// State is what the page renders. Status: connecting|connected|offline|replaced|unauthorized|paused.
-// Notice is a Turkish message for the user ("" when there is none).
+// State is what the page renders. Status: setup|connecting|connected|offline|replaced|unauthorized|paused.
+// Notice is a Turkish message for the user ("" when there is none). NeedsRelay: no relay URL is
+// configured yet, so the page asks for the user's own relay.
 type State struct {
 	Status                                    string
 	Paused, Accepted                          bool
+	NeedsRelay                                bool
+	RelayURL                                  string
 	MCPURL, HeaderBaseURL, OpenAPIURL, APIKey string
 	Notice                                    string
 }
@@ -38,6 +41,7 @@ type Actions struct {
 	Accept        func() error
 	Pause, Resume func()
 	RotateKey     func() error
+	SetRelay      func(url string) error // error text is Turkish and shown on the page
 }
 
 const (
@@ -89,6 +93,7 @@ func Start(log *activity.Log, a Actions) (string, func(), error) {
 	mux.HandleFunc("/", s.page)
 	mux.HandleFunc("/api/state", s.state)
 	mux.HandleFunc("/api/activity", s.activity)
+	mux.HandleFunc("/api/relay", s.setRelay)
 	for name, fn := range map[string]func() error{
 		"accept": a.Accept,
 		"pause":  func() error { a.Pause(); return nil },
@@ -189,6 +194,31 @@ func (s *server) post(fn func() error) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, s.a.State())
 	}
+}
+
+// setRelay takes {"url": "..."}. A rejected URL is a 400 with the action's message, so the
+// page can show it next to the field.
+func (s *server) setRelay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.tokenOK(r.Header.Get(tokenHdr)) {
+		forbid(w)
+		return
+	}
+	var in struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Geçersiz istek."})
+		return
+	}
+	if err := s.a.SetRelay(in.URL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.a.State())
 }
 
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {

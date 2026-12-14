@@ -1,6 +1,8 @@
 ﻿# End-to-end check: wrangler dev relay + mpc.exe + MCP (inspector CLI) + REST.
 # Windows PowerShell 5.1 compatible. Never touches the real %APPDATA%\Mpc or the real HKCU Run value.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1
+#        add -RelayUrl https://<your-relay> to test a deployed relay instead of starting wrangler dev.
+param([string]$RelayUrl = '')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -8,7 +10,8 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $root = Split-Path -Parent $PSScriptRoot
 $relayDir = Join-Path $root 'relay'
 $exe = Join-Path $root 'agent\dist\mpc.exe'
-$relayUrl = 'http://127.0.0.1:8787'
+$remote = $RelayUrl -ne ''
+$relayUrl = if ($remote) { $RelayUrl.TrimEnd('/') } else { 'http://127.0.0.1:8787' }
 
 # wrangler/miniflare needs Node >= 22.19; prefer the known local install if present.
 $node22 = Join-Path $env:USERPROFILE '.local\share\node-22\node-v22.23.5-win-x64'
@@ -78,7 +81,12 @@ function Get-ToolText([string]$InspectorJson) {
 try {
     if (-not (Test-Path $exe)) { Fail "mpc.exe not built: $exe (run scripts/build.ps1)" }
 
-    # 1. relay (wrangler dev)
+    # 1. relay (wrangler dev, or the deployed relay given by -RelayUrl)
+    if ($remote) {
+        $r = Invoke-Http 'GET' "$relayUrl/"
+        if ($r.Status -ne 200 -or $r.Body -ne 'Mpc relay') { Fail "relay at $relayUrl answered $($r.Status): $($r.Body)" }
+        Write-Output "PASS relay up ($relayUrl)"
+    } else {
     $busy = $false
     try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8787); $busy = $true; $c.Close() } catch { }
     if ($busy) { Fail 'port 8787 is already in use (stale wrangler/workerd?); stop it and re-run' }
@@ -98,18 +106,21 @@ try {
     if ($script:wrangler.HasExited) { Fail 'our wrangler process exited (port conflict or startup error)' }
     if (-not $ready) { Fail ("relay did not come up within 90 s (probe error: $script:lastProbe)") }
     Write-Output 'PASS relay up'
+    }
 
-    # 2. mpc.exe with isolated APPDATA
+    # 2. mpc.exe with isolated APPDATA and no relay configured (the user enters it on the page)
     $realAppData = $env:APPDATA
+    $realRelayEnv = $env:MPC_RELAY_URL
     $env:APPDATA = $appData
     $env:MPC_NO_BROWSER = '1'
     $env:MPC_UI_URL_FILE = $uiFile
-    $env:MPC_RELAY_URL = $relayUrl
+    Remove-Item Env:MPC_RELAY_URL -ErrorAction SilentlyContinue
     try {
         $script:mpc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
     } finally {
         $env:APPDATA = $realAppData
-        Remove-Item Env:MPC_NO_BROWSER, Env:MPC_UI_URL_FILE, Env:MPC_RELAY_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:MPC_NO_BROWSER, Env:MPC_UI_URL_FILE -ErrorAction SilentlyContinue
+        if ($null -ne $realRelayEnv) { $env:MPC_RELAY_URL = $realRelayEnv }
     }
     for ($i = 0; $i -lt 30 -and -not (Test-Path $uiFile); $i++) { Start-Sleep -Seconds 1 }
     if (-not (Test-Path $uiFile)) { Fail 'mpc.exe did not write the UI url file' }
@@ -117,9 +128,16 @@ try {
     if ($uiUrl -notmatch '^(http://127\.0\.0\.1:\d+)/\?t=(.+)$') { Fail "unexpected UI url: $uiUrl" }
     $uiBase = $Matches[1]; $uiHdr = @{ 'X-Mpc-Token' = $Matches[2] }
 
-    # 3. accept, wait for connected
+    # 3. accept, enter the relay on the page, wait for connected
     $r = Invoke-Http 'POST' "$uiBase/api/accept" $uiHdr
     if ($r.Status -ne 200 -and $r.Status -ne 204) { Fail "accept returned $($r.Status): $($r.Body)" }
+    $state = $r.Body | ConvertFrom-Json
+    if (-not $state.NeedsRelay -or $state.Status -ne 'setup') { Fail "expected relay setup after accept, got: $($r.Body)" }
+    $r = Invoke-Http 'POST' "$uiBase/api/relay" $uiHdr '{"url":"https://example.com"}'
+    if ($r.Status -ne 400 -or $r.Body -notmatch 'Mpc relay') { Fail "non-relay URL expected 400, got $($r.Status): $($r.Body)" }
+    $r = Invoke-Http 'POST' "$uiBase/api/relay" $uiHdr (@{ url = $relayUrl } | ConvertTo-Json -Compress)
+    if ($r.Status -ne 200) { Fail "setting the relay returned $($r.Status): $($r.Body)" }
+    Write-Output 'PASS relay entered on the control page'
     $state = $null
     for ($i = 0; $i -lt 60; $i++) {
         $r = Invoke-Http 'GET' "$uiBase/api/state" $uiHdr
