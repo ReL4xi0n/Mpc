@@ -17,10 +17,20 @@ yoktur; ilk açılışta kontrol sayfası relay adresinizi sorar.
 Depo yapısı: `agent/` (Go, `mpc.exe`), `relay/` (TypeScript, Cloudflare Worker),
 `extension/` (tarayıcı eklentisi), `scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi).
 
+## İndirme
+
+Hazır `mpc.exe` ve tarayıcı eklentisi [Releases](https://github.com/ReL4xi0n/Mpc/releases) sayfasındadır.
+Kurulum gerekmez: `mpc.exe`'yi istediğiniz klasöre koyup çalıştırın. Relay'i yine kendiniz yayına
+alırsınız (aşağıda); bunun için Node.js gerekir, Go gerekmez.
+
+`mpc.exe` henüz kod imzalı değildir: ilk açılışta Windows SmartScreen "Windows bilgisayarınızı korudu"
+diyebilir. **Ek bilgi → Yine de çalıştır** ile açılır. Dosyanın bozulmadığını sürüm sayfasındaki
+SHA-256 değeriyle doğrulayabilirsiniz: `Get-FileHash mpc.exe`.
+
 ## Gereksinimler
 
 - Windows 10/11 x64 (yönetici izni gerekmez)
-- Go (uygulamayı derlemek için; kullanıcı klasörüne zip olarak kurulabilir)
+- Go (yalnızca uygulamayı kaynaktan derlemek için; kullanıcı klasörüne zip olarak kurulabilir)
 - Node.js 22.19 veya üstü (relay, `wrangler dev` ve testler için)
 
 ## Relay'i yayına alma (kurulumun ilk adımı)
@@ -167,10 +177,10 @@ Kabul edilen riskler:
 
 ## Mevcut durum
 
-**Aşama 1: çekirdek (`mpc.exe` + relay + MCP/REST araçları).** Henüz yayınlanmadı.
-`mpc.exe` dağıtılmadan önce **kod imzalama** yapılmalıdır; imzasız `.exe` SmartScreen uyarısı verir
-ve antivirüslere şüpheli görünebilir. Yol haritası: Aşama 2 tarayıcı eklentisi, Aşama 3 OAuth, onay modu,
-hesap/panel, macOS/Linux.
+**v0.1.0 (ön sürüm):** Aşama 1 çekirdek (`mpc.exe` + relay + MCP/REST araçları) ve Aşama 2'nin ilk
+adımı olan Venice eklentisi. `mpc.exe` henüz **kod imzalı değildir**; imzasız `.exe` SmartScreen uyarısı
+verir ve antivirüslere şüpheli görünebilir. İmzalama, kararlı sürümden önce yapılacak. Yol haritası:
+eklentiye başka AI siteleri, Aşama 3 OAuth, onay modu, hesap/panel, macOS/Linux.
 
 ## Geliştirme: relay'i yerelde çalıştırma
 
