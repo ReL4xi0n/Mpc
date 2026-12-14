@@ -83,15 +83,22 @@ istekleri bu açık hat üzerinden PC'ye ulaşır.
 
 ### 4.0 Relay'i kim işletir
 
-**Tek, ortak bir relay** — proje sahibi işletir, tüm kullanıcılar ona bağlanır
-(ürün herkes için). Kullanıcılar Cloudflare hesabı açmaz, hiçbir şey deploy
-etmez.
+**Herkes kendi relay'ini işletir** (karar: 2026-12-14). Ortak bir relay
+yoktur; Mpc'yi kullanmak isteyen her kullanıcı relay'i kendi Cloudflare
+hesabında yayına alır (ücretsiz plan yeterli, README'deki adımlar).
 
-- Relay adresi `mpc.exe` içine gömülüdür; geliştirme/test için ayardan
-  (`config.json` veya ortam değişkeni) değiştirilebilir.
-- Geliştirmede `*.workers.dev` veya yerel `wrangler dev` kullanılır.
-  **Herkese açılmadan önce özel bir alan adı alınmalıdır**; sonradan alan
-  adı değiştirmek dağıtılmış tüm adresleri bozar.
+Neden: ortak bir relay, proje sahibine maliyet, kötüye kullanım (relay genel
+bir HTTP tüneli olduğu için örneğin oltalama sayfası yayınlamak), hesap askıya
+alınma riski ve "herkesin trafiği tek kişinin sunucusundan geçer" güven sorunu
+yükler. Kendi relay'ini kuran kullanıcı yalnızca kendine güvenir. Bedeli:
+kurulum teknik bir adım içerir (Cloudflare hesabı + `wrangler deploy`).
+
+- `mpc.exe` içinde gömülü relay adresi **yoktur**. Adres yoksa kontrol sayfası
+  onaydan sonra relay adresini sorar; uygulama kaydetmeden önce adresin bir
+  Mpc relay'i olduğunu (`GET /` → `Mpc relay`) denetler. Adres
+  `config.json`'da `relay_url` olarak tutulur; `MPC_RELAY_URL` ortam
+  değişkeni önceliklidir.
+- Geliştirmede yerel `wrangler dev` kullanılır.
 - `POST /v1/devices` internete açık olduğundan IP başına hız sınırı uygulanır;
   her cihaz kendi Durable Object'inde izole çalışır.
 - Maliyet: Durable Object **WebSocket Hibernation API** ile tasarlanır —
@@ -206,10 +213,8 @@ başka kullanıcıların dosyalarına erişmek, sistem servisi kurmak.
 
 - Windows 10/11, yönetici izni yok — hem kullanıcı hem geliştirme ortamı
   için (Go, kullanıcı klasörüne zip olarak kurulur).
-- Relay Cloudflare'de; yayına almak için **proje sahibinin** Cloudflare
-  hesabı gerekir (son kullanıcının değil). Geliştirme `wrangler dev` ile
-  yerelde yapılır. Plan/bütçe ve alan adı yayın öncesi kararıdır, Aşama 1
-  geliştirmesini bloklamaz.
+- Relay Cloudflare'de; her kullanıcı kendi Cloudflare hesabında yayına alır
+  (bkz. §4.0). Geliştirme `wrangler dev` ile yerelde yapılır.
 - İmzasız `.exe` SmartScreen uyarısı verir; uzaktan erişim araçları
   antivirüslere şüpheli görünebilir → herkese dağıtımdan önce **kod imzalama
   sertifikası** (Aşama 3).

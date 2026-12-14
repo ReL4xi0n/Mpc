@@ -9,6 +9,11 @@ Mimari: `AI servisi --HTTPS--> Relay (Cloudflare Worker + Durable Object) <--Web
 PC relay'e kendisi bağlanır (giden bağlantı); modem veya güvenlik duvarı ayarı gerekmez.
 Relay içerik saklamaz ve loglamaz; yalnızca key'lerin SHA-256 özetlerini tutar.
 
+**Ortak bir relay yoktur: Mpc'yi kullanmak isteyen herkes kendi relay'ini kendi Cloudflare hesabında
+kurar** (ücretsiz plan yeterlidir). Böylece trafiğiniz yalnızca sizin işlettiğiniz sunucudan geçer ve
+kimse başkasının relay'ine, kotasına veya iyi niyetine bağlı kalmaz. Uygulamada gömülü bir relay adresi
+yoktur; ilk açılışta kontrol sayfası relay adresinizi sorar.
+
 Depo yapısı: `agent/` (Go, `mpc.exe`), `relay/` (TypeScript, Cloudflare Worker),
 `scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi).
 
@@ -18,24 +23,9 @@ Depo yapısı: `agent/` (Go, `mpc.exe`), `relay/` (TypeScript, Cloudflare Worker
 - Go (uygulamayı derlemek için; kullanıcı klasörüne zip olarak kurulabilir)
 - Node.js 22.19 veya üstü (relay, `wrangler dev` ve testler için)
 
-## Relay'i yerelde çalıştırma
+## Relay'i yayına alma (kurulumun ilk adımı)
 
-```powershell
-cd relay
-npm install
-npx wrangler dev --port 8787
-```
-
-Relay `http://127.0.0.1:8787` adresinde açılır. Uygulama varsayılan olarak bu adrese bağlanır.
-Relay adresi önceliği: ortam değişkeni `MPC_RELAY_URL` > `config.json` içindeki `relay_url` > varsayılan.
-
-Yerel relay'e yalnızca bu bilgisayardan ulaşılır: geliştirme, testler ve bu PC'de çalışan AI istemcileri
-için yeterlidir. **Claude.ai, ChatGPT gibi bulut AI servisleri `127.0.0.1` adresine ulaşamaz**; onlar için
-relay'i aşağıdaki gibi yayına alın.
-
-## Relay'i yayına alma
-
-Bir Cloudflare hesabıyla:
+Kendi Cloudflare hesabınızla (ücretsiz plan yeterli):
 
 ```powershell
 cd relay
@@ -44,12 +34,19 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-`wrangler deploy` relay'in adresini yazar, örneğin `https://mpc-relay.<hesabınız>.workers.dev`.
-Uygulamayı bu adrese yönlendirin:
+`wrangler login` tarayıcıda Cloudflare onayı ister. `wrangler deploy` relay'in adresini yazar, örneğin
+`https://mpc-relay.<hesabınız>.workers.dev` (yeni bir alt alan adının sertifikası birkaç dakikada hazır olur).
+Tarayıcıda bu adres "Mpc relay" yazısını gösteriyorsa relay hazırdır.
 
-- Ortam değişkeniyle (kalıcı, kullanıcı düzeyinde; sonra uygulamayı yeniden başlatın):
+Bu adresi `mpc.exe` ilk açılışta kontrol sayfasında sorar (bkz. "Uygulamayı derleme ve çalıştırma");
+uygulama adresi kaydetmeden önce orada gerçekten bir Mpc relay'i olduğunu denetler. Alternatifler:
+
+- Ortam değişkeni (kalıcı, kullanıcı düzeyinde; sonra uygulamayı yeniden başlatın):
   `setx MPC_RELAY_URL https://mpc-relay.<hesabınız>.workers.dev`
-- veya uygulama kapalıyken `%APPDATA%\Mpc\config.json` içindeki `relay_url` alanına yazarak.
+- veya uygulama kapalıyken `%APPDATA%\Mpc\config.json` içindeki `relay_url` alanı.
+
+Relay adresi önceliği: ortam değişkeni `MPC_RELAY_URL` > `config.json` içindeki `relay_url` (kontrol
+sayfasında girilen adres de buraya kaydedilir). İkisi de yoksa kontrol sayfası adresi sorar.
 
 Uygulama, kayıtlı olduğu relay'den farklı bir relay'e yönlendirildiğinde ya da relay cihazı tanımadığında
 (ör. relay verisi silindiğinde) **kendiliğinden yeniden kaydolur.** Bu durumda adres ve key değişir; kontrol
@@ -71,8 +68,8 @@ agent\dist\mpc.exe
 ```
 
 İlk açılışta yerel bir kontrol sayfası (yalnızca `127.0.0.1`) tarayıcıda açılır. "AI bu PC'de
-sizin yapabildiğiniz her şeyi yapabilecek" bilgilendirmesini onaylayınca uygulama relay'e kaydolur
-ve bağlanır. Sayfada ve tepsi menüsünde adresi/key'i kopyalayabilir, duraklatabilir, key'i yenileyebilir
+sizin yapabildiğiniz her şeyi yapabilecek" bilgilendirmesini onaylayın, ardından relay adresinizi girin;
+uygulama relay'e kaydolur ve bağlanır. Relay adresi girilene kadar tepsi "Kurulum bekleniyor" gösterir. Sayfada ve tepsi menüsünde adresi/key'i kopyalayabilir, duraklatabilir, key'i yenileyebilir
 ve işlem günlüğünü görebilirsiniz. Ayarlar `%APPDATA%\Mpc` altında tutulur; gizli değerler Windows DPAPI ile şifrelenir.
 Ayar dosyası okunamazsa (ör. Windows parolası sıfırlandıktan sonra DPAPI çözemezse) uygulama dosyayı
 `config.json.bad-<tarih-saat>` adıyla kenara alır, bunu bildirir ve ilk kurulumdaki gibi yeniden kaydolur.
@@ -80,8 +77,8 @@ Ayar dosyası okunamazsa (ör. Windows parolası sıfırlandıktan sonra DPAPI �
 ## Bir AI'a bağlama
 
 Claude.ai, ChatGPT ve GPT Actions bulutta çalışır; adresin yayındaki bir relay'i göstermesi gerekir
-(bkz. "Relay'i yayına alma"). Yerel relay adresi (`http://127.0.0.1:8787/...`) yalnızca bu PC'de çalışan
-istemcilerle kullanılabilir.
+(bkz. "Relay'i yayına alma"). Yerel geliştirme relay'inin adresi (`http://127.0.0.1:8787/...`) yalnızca
+bu PC'de çalışan istemcilerle kullanılabilir.
 
 **MCP (Claude.ai, ChatGPT özel connector'ları, Cursor vb.):** Kontrol sayfasındaki **MCP adresini**
 connector eklerken adres olarak girin. Bu adres gizli adres biçimindedir ve key adrese gömülüdür:
@@ -144,10 +141,22 @@ Kabul edilen riskler:
 ## Mevcut durum
 
 **Aşama 1: çekirdek (`mpc.exe` + relay + MCP/REST araçları).** Henüz yayınlanmadı.
-Herkese açık kullanımdan önce relay için bir **alan adı** alınmalı (sonradan değiştirmek dağıtılmış tüm
-adresleri bozar) ve `mpc.exe` için **kod imzalama** yapılmalıdır; imzasız `.exe` SmartScreen uyarısı verir
+`mpc.exe` dağıtılmadan önce **kod imzalama** yapılmalıdır; imzasız `.exe` SmartScreen uyarısı verir
 ve antivirüslere şüpheli görünebilir. Yol haritası: Aşama 2 tarayıcı eklentisi, Aşama 3 OAuth, onay modu,
 hesap/panel, macOS/Linux.
+
+## Geliştirme: relay'i yerelde çalıştırma
+
+```powershell
+cd relay
+npm install
+npx wrangler dev --port 8787
+```
+
+Relay `http://127.0.0.1:8787` adresinde açılır; kontrol sayfasına bu adresi girin veya
+`MPC_RELAY_URL` ile verin. Yerel relay'e yalnızca bu bilgisayardan ulaşılır: geliştirme, testler ve bu
+PC'de çalışan AI istemcileri için yeterlidir. **Claude.ai, ChatGPT gibi bulut AI servisleri `127.0.0.1`
+adresine ulaşamaz.**
 
 ## Testler
 
@@ -158,5 +167,6 @@ powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1   # uçtan uca (başar�
 ```
 
 Uçtan uca betik, yerel `wrangler dev` relay'i ve `agent\dist\mpc.exe` dosyasını (önce `scripts/build.ps1`)
-geçici bir `APPDATA` ile başlatır; gerçek ayarlarınıza dokunmaz. MCP çağrıları için
+geçici bir `APPDATA` ile başlatır ve relay adresini kontrol sayfasından girer; gerçek ayarlarınıza dokunmaz.
+Yayındaki kendi relay'inizi denemek için: `scripts/e2e.ps1 -RelayUrl https://<relay-adresiniz>`. MCP çağrıları için
 `@modelcontextprotocol/inspector` CLI kullanılır (ilk çalıştırmada indirilir).

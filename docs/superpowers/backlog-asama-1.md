@@ -5,10 +5,14 @@ konular. Hiçbiri mevcut işlevi bozmuyor; çoğu yayın öncesi cilalama.
 
 ## Yayın öncesi (herkese açmadan önce)
 
-- **Relay kötüye kullanım koruması:** biçimce geçerli ama var olmayan cihaz
+- **Relay kötüye kullanım koruması** (her kullanıcının kendi relay'i için de
+  geçerli; relay adresi bilinirse): biçimce geçerli ama var olmayan cihaz
   kimlikleri boş Durable Object yaratıyor → başarısız kimlik doğrulamaya hız
   sınırı ekle. `CF-Connecting-IP` yoksa tek ortak "unknown" kovası kullanılıyor.
-- **Alan adı + kod imzalama + OAuth** (tasarım belgesi §7–§8, Aşama 3).
+  Relay genel bir HTTP tüneli: yalnızca `/mcp`, `/api/tools/*`, `/openapi.json`
+  yollarını ve JSON/SSE cevaplarını iletmesi, kendi kayıt olan birinin relay'i
+  sayfa yayınlamak için kullanmasını engeller.
+- **Kod imzalama + OAuth** (tasarım belgesi §7–§8, Aşama 3).
 - **`-race` testi:** CGO/gcc olmadığı için yarış dedektörü hiç çalışmadı; CI'da
   `go test -race ./...` koşulmalı.
 - **Hata mesajları:** işletim sistemi hataları AI'a sistem dilinde gidiyor
@@ -16,8 +20,10 @@ konular. Hiçbiri mevcut işlevi bozmuyor; çoğu yayın öncesi cilalama.
 
 ## Kullanıcı deneyimi
 
-- Okunamayan ayar dosyası kenara alınırken `relay_url` kayboluyor (yalnızca
-  config'te relay adresi tutan kullanıcıyı etkiler).
+- Okunamayan ayar dosyası kenara alınırken `relay_url` kayboluyor; kontrol
+  sayfası adresi yeniden sorar (artık her kullanıcıyı etkiler).
+- Relay adresi kontrol sayfasından yalnızca ilk kurulumda girilebiliyor;
+  sonradan değiştirmek için `config.json` veya `MPC_RELAY_URL` gerekiyor.
 - Yeniden kayıt bildirimi yalnızca bellekte; tepside görünmüyor, yeniden
   başlatınca kayboluyor.
 - Tepsi hataları sessiz (kopyalama, anahtar yenileme, otomatik başlatma).
@@ -54,6 +60,10 @@ konular. Hiçbiri mevcut işlevi bozmuyor; çoğu yayın öncesi cilalama.
 
 ## Testler
 
+- `scripts/e2e.ps1` çıktısı bir boruya (pipe) verildiğinde iki kez, uygulama
+  bağlandıktan sonra hata yazmadan kapandı (bir kez çıkış kodu 39) ve
+  `wrangler dev`'i arkada bıraktı; çıktı dosyaya yönlendirilince hep geçti.
+  Kök neden bulunamadı.
 - Zaman aşımı testleri süreçlerin gerçekten öldüğünü doğrulamıyor; çıktı
   sınırı testi ~35 sn sürüyor.
 - Geçersiz/yabancı/çift çerçeveler için relay testleri eksik.
