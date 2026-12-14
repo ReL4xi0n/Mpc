@@ -15,7 +15,7 @@ kimse başkasının relay'ine, kotasına veya iyi niyetine bağlı kalmaz. Uygul
 yoktur; ilk açılışta kontrol sayfası relay adresinizi sorar.
 
 Depo yapısı: `agent/` (Go, `mpc.exe`), `relay/` (TypeScript, Cloudflare Worker),
-`scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi).
+`extension/` (tarayıcı eklentisi), `scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi).
 
 ## Gereksinimler
 
@@ -105,6 +105,32 @@ Adresi kimseyle paylaşmayın; key'i içerir.
 Araçlar: `list_dir`, `read_file`, `write_file`, `edit_file`, `create_dir`, `move`, `copy`, `delete`,
 `file_info`, `search_files`, `search_content`, `run_command`, `system_info`.
 
+## Tarayıcı eklentisi: Venice gibi MCP bağlayamayan AI'lar (Aşama 2)
+
+Venice'in web sohbeti dışarıdan bir MCP sunucusuna bağlanamaz. `extension/` klasöründeki Chrome/Edge
+eklentisi bu boşluğu doldurur: AI'a araçları anlatır, AI'ın cevabındaki araç çağrısını yakalar, kendi
+relay'iniz üzerinden bu PC'de çalıştırır ve sonucu sohbete geri gönderir. İlk sürüm `venice.ai` içindir.
+
+Kurulum (mağazada değil, klasörden yüklenir):
+
+1. Chrome'da `chrome://extensions` (Edge'de `edge://extensions`) adresini açın, **Geliştirici modu**nu açın.
+2. **Paketlenmemiş öğe yükle** → depodaki `extension` klasörünü seçin.
+3. Araç çubuğundaki Mpc simgesine tıklayın, Mpc penceresindeki **MCP adresi**ni yapıştırın, **Kaydet ve dene**.
+
+Kullanım: Venice'te sağ alttaki **Mpc** düğmesi paneli açar. **Araçları tanıt** mesaj kutusuna AI'a
+araçları ve çağrı biçimini anlatan bir metin yazar; gönderin, sonra isteğinizi yazın ("masaüstümdeki
+dosyaları listele"). AI bir araç çağırdığında eklenti çalıştırır ve sonucu kendiliğinden gönderir; her
+çağrı panelde ve Mpc penceresinin işlem günlüğünde görünür.
+
+- **Otomatik çalıştır** kapatılırsa her çağrı paneldeki **Çalıştır** düğmesini bekler. Açıkken de üst üste
+  20 otomatik adımdan sonra durur; mesaj kutusuna yazmanız sayacı sıfırlar.
+- Venice'te araç çağrısı ve sonuçları sohbet mesajı olarak gitmek zorunda (AI'ın görmesi gerekir); eklenti
+  bunları sohbette küçük etiketlere katlar, tıklayınca açılır. Paneldeki **Araç mesajlarını küçült** ile kapatılabilir.
+- API key yalnızca eklentinin arka plan bölümünde ve tarayıcının eklenti deposunda tutulur; Venice sayfası
+  key'i görmez. Relay'e key URL'de değil `Authorization` başlığında gider.
+- Sayfa açılırken ekranda olan çağrılar geçmiş sayılır ve çalıştırılmaz.
+- Venice sayfasını değiştirirse eklentinin güncellenmesi gerekebilir.
+
 ## Yetki sınırları: yönetici izni olmadan (kullanıcı notu)
 
 Uygulama yönetici izni istemez; Windows'ta **sıradan kullanıcı** olarak
@@ -164,6 +190,7 @@ adresine ulaşamaz.**
 ```powershell
 cd agent; go test ./...; cd ..              # uygulama birim testleri
 cd relay; npx vitest run; cd ..             # relay testleri
+node --test extension/test/*.test.js        # eklenti mantığı testleri
 powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1   # uçtan uca (başarıda "E2E OK")
 ```
 

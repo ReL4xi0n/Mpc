@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Mpc</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<main>
+<h1>Mpc</h1>
+<form id="form" method="post">
+<label for="addr">MCP adresi</label>
+<input id="addr" name="addr" type="url" required inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="addrhelp" aria-invalid="false" placeholder="https://…/k/mpc_…/mcp">
+<p id="addrhelp" class="hint">Mpc penceresindeki "MCP adresi" satırını kopyalayıp yapıştırın. Bu adres bilgisayarınıza tam erişim verir; yalnızca bu tarayıcıda saklanır.</p>
+<button type="submit" class="primary" id="save">Kaydet ve dene</button>
+<p id="msg" role="status" class="hint"></p>
+</form>
+<label class="check"><input type="checkbox" id="auto"> AI'ın araç çağrılarını otomatik çalıştır</label>
+<p class="hint">Kapalıyken her çağrı, Venice'teki Mpc panelinde "Çalıştır" düğmesini bekler.</p>
+</main>
+<script src="lib/mpc.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

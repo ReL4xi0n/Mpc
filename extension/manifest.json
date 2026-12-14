@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Mpc",
+  "version": "0.1.0",
+  "description": "Venice gibi AI sohbetlerinin, kendi Mpc relay'iniz üzerinden bu PC'deki araçları kullanmasını sağlar.",
+  "permissions": ["storage"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Mpc" },
+  "content_scripts": [
+    {
+      "matches": ["https://venice.ai/*"],
+      "js": ["lib/mpc.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
