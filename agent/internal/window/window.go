@@ -27,15 +27,31 @@ func fitSize(sw, sh int) (int, int) {
 	return w, h
 }
 
-// iconImage returns the image data of the first entry of an ICO file (what
-// CreateIconFromResourceEx takes).
-func iconImage(ico []byte) ([]byte, error) {
+// iconImage returns the image data (what CreateIconFromResourceEx takes) of the ICO entry
+// that fits want pixels best: the smallest one at least that wide, else the widest.
+func iconImage(ico []byte, want int) ([]byte, error) {
 	const dirLen, entryLen = 6, 16
-	if len(ico) < dirLen+entryLen || binary.LittleEndian.Uint16(ico[2:]) != 1 || binary.LittleEndian.Uint16(ico[4:]) == 0 {
+	if len(ico) < dirLen || binary.LittleEndian.Uint16(ico[2:]) != 1 {
 		return nil, errors.New("window: not an ICO file")
 	}
-	size := binary.LittleEndian.Uint32(ico[dirLen+8:])
-	off := binary.LittleEndian.Uint32(ico[dirLen+12:])
+	n := int(binary.LittleEndian.Uint16(ico[4:]))
+	if n == 0 || len(ico) < dirLen+n*entryLen {
+		return nil, errors.New("window: not an ICO file")
+	}
+	var best []byte
+	bestW := 0
+	for i := range n {
+		e := ico[dirLen+i*entryLen:]
+		w := int(e[0])
+		if w == 0 {
+			w = 256
+		}
+		if best == nil || (w >= want && (bestW < want || w < bestW)) || (bestW < want && w > bestW) {
+			best, bestW = e, w
+		}
+	}
+	size := binary.LittleEndian.Uint32(best[8:])
+	off := binary.LittleEndian.Uint32(best[12:])
 	if uint64(off)+uint64(size) > uint64(len(ico)) || size == 0 {
 		return nil, errors.New("window: ICO entry out of range")
 	}

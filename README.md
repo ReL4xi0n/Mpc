@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="Mpc logosu" width="96">
+
 # Mpc
 
 Mpc, Windows PC'nizi bir API'ye dönüştüren küçük bir uygulamadır. `mpc.exe`
@@ -15,7 +17,10 @@ kimse başkasının relay'ine, kotasına veya iyi niyetine bağlı kalmaz. Uygul
 yoktur; ilk açılışta kontrol sayfası relay adresinizi sorar.
 
 Depo yapısı: `agent/` (Go, `mpc.exe`), `relay/` (TypeScript, Cloudflare Worker),
-`extension/` (tarayıcı eklentisi), `scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi).
+`extension/` (tarayıcı eklentisi), `scripts/` (derleme ve uçtan uca test), `docs/` (tasarım belgesi), `assets/` (logo).
+
+Logo `agent/internal/logo` içinde çizilir. Değiştirince `agent` klasöründe `go generate ./internal/logo`
+çalıştırın: SVG, eklenti simgeleri ve exe simgesi yeniden üretilir.
 
 ## İndirme
 

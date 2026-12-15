@@ -3,7 +3,7 @@
 *{box-sizing:border-box}
 body{margin:0;width:22rem;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
 main{padding:1rem}
-h1{font-size:1.2rem;margin:0 0 .75rem}
+h1{display:flex;align-items:center;gap:.5rem;font-size:1.2rem;margin:0 0 .75rem}
 label{display:block;font-weight:600;margin-bottom:.25rem}
 input[type=url]{width:100%;font:.85rem ui-monospace,Consolas,monospace;padding:.45rem;border:1px solid var(--line);border-radius:.4rem;background:var(--card);color:var(--fg)}
 input[aria-invalid=true]{border-color:var(--bad)}

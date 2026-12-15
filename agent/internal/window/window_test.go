@@ -2,12 +2,12 @@ package window
 
 import (
 	"bytes"
-	"image/color"
+	"image/png"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"mpc/internal/tray"
+	"mpc/internal/logo"
 )
 
 func TestFitSize(t *testing.T) {
@@ -27,13 +27,17 @@ func TestFitSize(t *testing.T) {
 }
 
 func TestIconImage(t *testing.T) {
-	ico := tray.ICO(color.RGBA{R: 31, G: 95, B: 191, A: 255})
-	img, err := iconImage(ico)
-	require.NoError(t, err)
-	require.True(t, bytes.HasPrefix(img, []byte("\x89PNG")), "the single ICO entry is a PNG")
+	ico := logo.ICO(logo.Blue, logo.Mint, 16, 32, 256)
+	for want, width := range map[int]int{16: 16, 20: 32, 32: 32, 48: 256, 512: 256} {
+		data, err := iconImage(ico, want)
+		require.NoError(t, err)
+		img, err := png.Decode(bytes.NewReader(data))
+		require.NoError(t, err)
+		require.Equal(t, width, img.Bounds().Dx(), "want %d", want)
+	}
 
-	_, err = iconImage([]byte{0, 0, 1, 0})
+	_, err := iconImage([]byte{0, 0, 1, 0}, 16)
 	require.Error(t, err)
-	_, err = iconImage(nil)
+	_, err = iconImage(nil, 16)
 	require.Error(t, err)
 }

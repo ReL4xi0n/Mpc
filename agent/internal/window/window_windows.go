@@ -35,6 +35,8 @@ var (
 const (
 	smCxScreen = 0
 	smCyScreen = 1
+	smCxIcon   = 11
+	smCxSmIcon = 49
 	swRestore  = 9
 	wmSetIcon  = 0x0080
 	iconSmall  = 0
@@ -125,16 +127,18 @@ func front(hwnd uintptr) {
 	_, _, _ = procSetForeground.Call(hwnd)
 }
 
+// setIcon sets the title bar (small) and taskbar (big) icons, each from the best ICO entry.
 func setIcon(hwnd uintptr, ico []byte) {
-	img, err := iconImage(ico)
-	if err != nil {
-		return
+	for _, k := range []struct{ kind, metric uintptr }{{iconSmall, smCxSmIcon}, {iconBig, smCxIcon}} {
+		px, _, _ := procGetSystemMetrics.Call(k.metric)
+		img, err := iconImage(ico, int(px))
+		if err != nil {
+			return
+		}
+		// fIcon=TRUE, version 0x00030000, LR_DEFAULTCOLOR
+		h, _, _ := procCreateIcon.Call(uintptr(unsafe.Pointer(&img[0])), uintptr(len(img)), 1, 0x00030000, px, px, 0)
+		if h != 0 {
+			_, _, _ = procSendMessage.Call(hwnd, wmSetIcon, k.kind, h)
+		}
 	}
-	// fIcon=TRUE, version 0x00030000, 0×0 = the image's own size, LR_DEFAULTCOLOR
-	h, _, _ := procCreateIcon.Call(uintptr(unsafe.Pointer(&img[0])), uintptr(len(img)), 1, 0x00030000, 0, 0, 0)
-	if h == 0 {
-		return
-	}
-	_, _, _ = procSendMessage.Call(hwnd, wmSetIcon, iconBig, h)
-	_, _, _ = procSendMessage.Call(hwnd, wmSetIcon, iconSmall, h)
 }

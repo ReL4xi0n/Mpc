@@ -10,29 +10,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestICOHeader(t *testing.T) {
-	ico := ICO(color.RGBA{R: 0x22, G: 0xaa, B: 0x44, A: 0xff})
-	require.GreaterOrEqual(t, len(ico), 22)
-	require.Equal(t, []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00}, ico[:6])
-
-	// Directory entry: 32x32 (0 would mean 256), size and offset point at the PNG.
-	require.Equal(t, byte(32), ico[6])
-	require.Equal(t, byte(32), ico[7])
-	size := binary.LittleEndian.Uint32(ico[14:18])
+func TestICO(t *testing.T) {
+	ico := ICO(Green)
+	require.Equal(t, []byte{0, 0, 1, 0, 5, 0}, ico[:6])
 	off := binary.LittleEndian.Uint32(ico[18:22])
-	require.Equal(t, uint32(22), off)
-	require.Equal(t, len(ico), int(off+size))
-
 	img, err := png.Decode(bytes.NewReader(ico[off:]))
 	require.NoError(t, err)
-	require.Equal(t, 32, img.Bounds().Dx())
-	require.Equal(t, 32, img.Bounds().Dy())
-
-	// Centre is the fill colour; the corner is transparent.
-	r, g, b, a := img.At(16, 16).RGBA()
-	require.Equal(t, [4]uint32{0x22, 0xaa, 0x44, 0xff}, [4]uint32{r >> 8, g >> 8, b >> 8, a >> 8})
-	_, _, _, a = img.At(0, 0).RGBA()
-	require.Zero(t, a)
+	// the tile carries the status colour
+	r, g, b, _ := img.At(8, 1).RGBA()
+	require.Equal(t, [3]uint32{uint32(Green.R), uint32(Green.G), uint32(Green.B)}, [3]uint32{r >> 8, g >> 8, b >> 8})
 }
 
 func TestStatusLabelAndColor(t *testing.T) {

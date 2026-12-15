@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image/color"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +28,7 @@ import (
 	"mpc/internal/apihandler"
 	"mpc/internal/config"
 	"mpc/internal/localui"
+	"mpc/internal/logo"
 	"mpc/internal/registry"
 	"mpc/internal/relayclient"
 	"mpc/internal/tray"
@@ -532,15 +532,12 @@ func (a *app) openPanel(u string) {
 		URL:     u,
 		DataDir: filepath.Join(a.dir, "webview"),
 		Title:   "Mpc",
-		Icon:    tray.ICO(windowIconColor),
+		Icon:    logo.ICO(logo.Blue, logo.Mint, 16, 20, 24, 32, 40, 48, 64),
 	})
 	if err != nil {
 		openBrowser(u)
 	}
 }
-
-// windowIconColor is the window/taskbar icon colour (the control page's accent blue).
-var windowIconColor = color.RGBA{R: 0x1f, G: 0x5f, B: 0xbf, A: 0xff}
 
 // openBrowser opens u in the default browser via ShellExecute (no console window).
 func openBrowser(u string) {
